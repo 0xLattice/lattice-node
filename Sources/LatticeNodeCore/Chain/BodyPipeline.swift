@@ -94,41 +94,25 @@ extension ChainCore {
     /// their fetched bodies are needed. Per branch, so a fork or a root
     /// whose body is withheld does not push the blocks this level can use
     /// behind ones it cannot.
+    ///
+    /// The best chain after the executed prefix is one branch: a block's
+    /// distance counts from the last block before it whose parent is
+    /// executed. A fork child's parent is executed (`forkChildren` steps
+    /// only into the children of executed blocks), so it is next, at 0.
     public var connectOrder: (next: [String], distances: [String: Int]) {
         let prefix = executedPrefix(actOn: actOnTip)
         let (window, best) = bodyWindow(after: prefix)
-        let inWindow = Set(window)
-        // Each window block's parent, height and whether that parent is
-        // executed. A best-chain block's parent and height are its place
-        // after the executed prefix; only a fork child's are read.
-        var links: [String: (parent: String?, height: UInt64, parentExecuted: Bool)] = [:]
-        let first = prefix.hash.isEmpty ? 0 : prefix.height + 1
-        for (offset, cid) in best.enumerated() {
-            let parent = offset > 0 ? best[offset - 1] : (prefix.hash.isEmpty ? nil : prefix.hash)
-            links[cid] = (parent, first + UInt64(offset), offset == 0 || tree.isExecuted(blockHash: best[offset - 1]))
-        }
-        for cid in window where links[cid] == nil {
-            let parent = tree.parent(of: cid)
-            links[cid] = (parent, tree.height(of: cid) ?? 0, parent.map(tree.isExecuted(blockHash:)) ?? true)
-        }
-        // The window block a block's run of unexecuted window ancestors starts at.
-        var base: [String: String] = [:]
-        func start(of cid: String) -> String {
-            if let known = base[cid] { return known }
-            let link = links[cid]
-            let found = link.flatMap { link in
-                link.parent.flatMap { inWindow.contains($0) && !link.parentExecuted ? start(of: $0) : nil }
-            } ?? cid
-            base[cid] = found
-            return found
-        }
         var distances: [String: Int] = [:]
-        for cid in window {
-            let height = links[cid]?.height ?? 0
-            let from = links[start(of: cid)]?.height ?? height
-            distances[cid] = height > from ? Int(height - from) : 0
+        distances.reserveCapacity(window.count)
+        var from = 0
+        for (offset, cid) in best.enumerated() {
+            if offset == 0 || tree.isExecuted(blockHash: best[offset - 1]) { from = offset }
+            distances[cid] = offset - from
         }
-        return (window.filter { links[$0]?.parentExecuted ?? true }, distances)
+        for cid in window where distances[cid] == nil {
+            distances[cid] = 0
+        }
+        return (window.filter { distances[$0] == 0 }, distances)
     }
 
     /// The bytes a body of `cid` may count by its chain's spec, when the
