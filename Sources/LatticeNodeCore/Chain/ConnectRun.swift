@@ -8,7 +8,9 @@ import Synchronization
 /// since nothing of the job is stored until its verdicts are applied in one
 /// step (Bitcoin's `ActivateBestChainStep` connects its blocks over an
 /// in-memory coins view, flushed after; geth's `insertChain` writes one
-/// batch). The run stops after the first block without a valid verdict: the
+/// batch). Each block is executed after the verdict of the one before it,
+/// so validation reads its parent and spec from that verdict, not again by
+/// CID. The run stops after the first block without a valid verdict: the
 /// blocks after it would read a state that was not produced.
 public enum ConnectRun {
     /// Run `jobs` over `fetcher` (the job's reads), asking `parentFacts` a
@@ -25,7 +27,7 @@ public enum ConnectRun {
         var verdicts: [ConnectVerdict] = []
         for job in jobs {
             let verdict = await ChainTree.connect(
-                job, fetcher: reads, parentFacts: parentFacts, validationContext: validationContext()
+                job, after: verdicts.last, fetcher: reads, parentFacts: parentFacts, validationContext: validationContext()
             )
             verdicts.append(verdict)
             guard verdict.isValid else { break }
