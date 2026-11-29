@@ -82,10 +82,10 @@ executes it, and serves what it holds to peers, miners, operators and
 readers. The network's chain is the truth; a node holds a checked view of it.
 
 Lattice is a hierarchy of chains, not one chain
-([specification §1](https://github.com/0xLattice/Lattice/blob/59.5.0/docs/spec.md)):
+([specification §1](https://github.com/0xLattice/Lattice/blob/59.6.0/docs/spec.md)):
 each child is secured by work it inherits from its parent, keeps its own
 fork choice, and is hosted only by the nodes that opt into it
-([philosophy](https://github.com/0xLattice/Lattice/blob/59.5.0/docs/philosophy.md)).
+([philosophy](https://github.com/0xLattice/Lattice/blob/59.6.0/docs/philosophy.md)).
 So most outcomes are measured **per chain path**: a node can be at the tip of
 Nexus while a child three levels down has stopped.
 
@@ -101,7 +101,7 @@ When two conflict, the earlier one wins.
    invalid; every wait has a reason and a wake. A stall is a bug.
 3. **Security of each chain.** Blocks reach the network fast enough that few
    go stale, and each child keeps the share of parent work its security rests
-   on ([merged-mining security](https://github.com/0xLattice/Lattice/blob/59.5.0/docs/economics/merged-mining-security.md)).
+   on ([merged-mining security](https://github.com/0xLattice/Lattice/blob/59.6.0/docs/economics/merged-mining-security.md)).
 4. **Promises kept.** What the node tells an operator or a miner it has kept
    outlives a crash and a power loss: an acknowledged transaction, a pin, the
    configuration, a block it said it accepted.
@@ -534,6 +534,36 @@ whose parent is not that verdict's is read as before. Same four-chain sync
 connect after admission decoded it, the spec `resolveBoundedContent` reads
 for each body fetch, and in this chain of empty blocks the one empty
 transaction index and child index every block names.
+
+**Removing repeated work found by profile (schema epoch 51; no cache).**
+Profiled after the connect change (`PROFILE=1`, macOS, three runs), each
+cost attributed to the nearest function in this node or its libraries,
+then removed where it was work done again for nothing:
+
+| Cost | Share of busy CPU | Change |
+|---|---|---|
+| `ChainCore.connectOrder` rebuilt three text-keyed maps over the window each step | 4.0% | one pass over the best chain (fork children are always next) |
+| Ivy formatted a peer key's hex one allocated string per byte, per message | 3.3% | one buffer (Ivy 3.4.0) |
+| cashew started a task for every property of a node it resolved | 4.6% | tasks only for the properties a path names (cashew 5.4.0) |
+| VolumeBroker parsed its content-read SQL on every read | about 2.5% | each read connection keeps its statements (10.3.6) |
+| VolumeBroker parsed and rebuilt each entry's CID to check it | about 3% | a standard CID is checked by its digest, as cashew's check is |
+| The node's own SQLite prepared every statement on every run | 2.8% | fixed statements are kept, reset after each run |
+| The parent-fact check read two whole header snapshots for one field | 1.8% | `ChainTree.parentStateCID(of:)` (Lattice 59.6.0) |
+
+The Volume stores also key a standard CID by its 32-byte digest instead of
+its 59-byte text (VolumeBroker schema v4; any other CID keeps its text).
+Measured alone on random keys in commits of 60, that writes 16% less and
+keeps a 29% smaller file: a random-key insert dirties about a page whatever
+the key's width, so narrower keys help less than their width suggests.
+`state.db`'s CID-keyed tables write about 160 of the 1,410 MB, so the same
+change there would save 2–4% of writes, and is not made.
+
+Same four-chain sync, profiled, three runs each (the chain recorded again,
+9,086 blocks both times): wall 9.8–9.9 s → 7.8–7.9 s, CPU 19.6–19.7 s →
+15.0–15.1 s, SQLite written 1,408–1,413 → 1,078–1,082 MiB, kept 90–93 →
+83–86 MiB, peak memory 176–177 → 157–159 MiB. What is left has no single
+cost above about 4%: SQLite's own work, allocation, the core's decisions,
+and text CIDs at `ChainTree`'s API (about 5%, most of it in a few callers).
 
 **What it says, item by item.**
 
@@ -1913,10 +1943,10 @@ modules.
 
 ## 8. Sources
 
-Lattice: [specification](https://github.com/0xLattice/Lattice/blob/59.5.0/docs/spec.md),
-[philosophy](https://github.com/0xLattice/Lattice/blob/59.5.0/docs/philosophy.md),
-[foundational architecture](https://github.com/0xLattice/Lattice/blob/59.5.0/docs/foundational-architecture.md),
-[merged-mining security](https://github.com/0xLattice/Lattice/blob/59.5.0/docs/economics/merged-mining-security.md).
+Lattice: [specification](https://github.com/0xLattice/Lattice/blob/59.6.0/docs/spec.md),
+[philosophy](https://github.com/0xLattice/Lattice/blob/59.6.0/docs/philosophy.md),
+[foundational architecture](https://github.com/0xLattice/Lattice/blob/59.6.0/docs/foundational-architecture.md),
+[merged-mining security](https://github.com/0xLattice/Lattice/blob/59.6.0/docs/economics/merged-mining-security.md).
 
 Bitcoin Core: [`validation.cpp`](https://github.com/bitcoin/bitcoin/blob/master/src/validation.cpp),
 [`txdb.cpp`](https://github.com/bitcoin/bitcoin/blob/master/src/txdb.cpp),

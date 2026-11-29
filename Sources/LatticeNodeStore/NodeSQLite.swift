@@ -40,9 +40,18 @@ package enum NodeSQLiteValue {
 /// while another thread's is still stepping joins that one's read snapshot,
 /// so it would not see a commit made since. A statement inside another's on
 /// the same thread (a `forEach` body) is the caller's own, and joins it.
+///
+/// Each statement is prepared once and reused, as SQLite advises for one run
+/// many times: it is reset when its run ends, so it holds no read snapshot
+/// between runs. One with a variable list of parameters (more than
+/// `keptParameters`) is finalized instead, so what is kept is one statement
+/// per fixed SQL string.
 package final class NodeSQLite: @unchecked Sendable {
     private let handle: OpaquePointer
     private let statementLock = NSRecursiveLock()
+    /// The prepared statements not running, by their SQL (`statementLock`).
+    private var statements: [String: OpaquePointer] = [:]
+    private static let keptParameters: Int32 = 16
 
     /// `create`: created when there is none (otherwise opening one that is
     /// not there fails).
@@ -64,6 +73,7 @@ package final class NodeSQLite: @unchecked Sendable {
     }
 
     deinit {
+        for statement in statements.values { sqlite3_finalize(statement) }
         sqlite3_close(handle)
     }
 
@@ -77,7 +87,7 @@ package final class NodeSQLite: @unchecked Sendable {
         statementLock.lock()
         defer { statementLock.unlock() }
         let statement = try prepare(sql, params: params)
-        defer { sqlite3_finalize(statement) }
+        defer { release(statement, sql) }
         let result = sqlite3_step(statement)
         guard result == SQLITE_DONE || result == SQLITE_ROW else {
             throw NodeSQLiteError.execute(String(cString: sqlite3_errmsg(handle)))
@@ -92,7 +102,7 @@ package final class NodeSQLite: @unchecked Sendable {
         statementLock.lock()
         defer { statementLock.unlock() }
         let statement = try prepare(sql, params: params)
-        defer { sqlite3_finalize(statement) }
+        defer { release(statement, sql) }
         var rows: [[String: NodeSQLiteValue]] = []
         while true {
             switch sqlite3_step(statement) {
@@ -135,7 +145,7 @@ package final class NodeSQLite: @unchecked Sendable {
         statementLock.lock()
         defer { statementLock.unlock() }
         let statement = try prepare(sql, params: params)
-        defer { sqlite3_finalize(statement) }
+        defer { release(statement, sql) }
         while true {
             switch sqlite3_step(statement) {
             case SQLITE_ROW:
@@ -160,14 +170,24 @@ package final class NodeSQLite: @unchecked Sendable {
         }
     }
 
+    /// The statement for `sql` with `params` bound: the kept one, out of
+    /// `statements` while it runs (a nested run of the same SQL prepares its
+    /// own), or a new one.
     private func prepare(
         _ sql: String,
         params: [NodeSQLiteValue]
     ) throws -> OpaquePointer {
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(handle, sql, -1, &statement, nil) == SQLITE_OK,
-              let statement else {
-            throw NodeSQLiteError.prepare(String(cString: sqlite3_errmsg(handle)))
+        let statement: OpaquePointer
+        if let kept = statements.removeValue(forKey: sql) {
+            statement = kept
+        } else {
+            var prepared: OpaquePointer?
+            guard sqlite3_prepare_v3(handle, sql, -1, UInt32(SQLITE_PREPARE_PERSISTENT), &prepared, nil) == SQLITE_OK,
+                  let prepared else {
+                sqlite3_finalize(prepared)
+                throw NodeSQLiteError.prepare(String(cString: sqlite3_errmsg(handle)))
+            }
+            statement = prepared
         }
         do {
             for (offset, value) in params.enumerated() {
@@ -203,8 +223,20 @@ package final class NodeSQLite: @unchecked Sendable {
             }
             return statement
         } catch {
-            sqlite3_finalize(statement)
+            release(statement, sql)
             throw error
+        }
+    }
+
+    /// The end of `statement`'s run: reset, its bindings cleared, and kept
+    /// for `sql` unless one is kept already or its parameters vary.
+    private func release(_ statement: OpaquePointer, _ sql: String) {
+        sqlite3_reset(statement)
+        sqlite3_clear_bindings(statement)
+        if statements[sql] == nil, sqlite3_bind_parameter_count(statement) <= Self.keptParameters {
+            statements[sql] = statement
+        } else {
+            sqlite3_finalize(statement)
         }
     }
 }

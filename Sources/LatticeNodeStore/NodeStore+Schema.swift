@@ -16,6 +16,9 @@ package struct NodeMetadataRow: NodeStoreRecord {
 }
 
 extension NodeStore {
+    /// Epoch 51: each Volume store is VolumeBroker schema v4, which keys a
+    /// standard CID by its 32-byte digest and refuses v3; state.db and the
+    /// Volume stores are one recovery unit, so all are rebuilt.
     /// Epoch 50: one Volume store per hosted chain, `volumes/<chain>.db`,
     /// replaces the one `volumes.db`; a store from before is not converted.
     /// Epoch 49: volumes.db is VolumeBroker schema v3, which drops the second
@@ -32,7 +35,7 @@ extension NodeStore {
     /// Epoch 46: weighed header material and credited child proofs live in
     /// this store, written with their facts. Older stores must be wiped; Nexus
     /// deterministically recreates the configured exact genesis.
-    package static let currentSchemaEpoch: Int64 = 50
+    package static let currentSchemaEpoch: Int64 = 51
 
     package static func validateMetadata(
         in database: NodeSQLite,
