@@ -156,7 +156,7 @@ final class SafetyNetCorruptStoreTests: XCTestCase {
         let genesis = try configuration(fixture).nexusGenesisCID
         let root = try damagedCopy(
             of: fixture, database: "volumes/" + VolumeStores.fileName(["Nexus"]),
-            applying: ["UPDATE cas_data SET data = X'00' WHERE cid = '\(genesis)'"]
+            applying: ["UPDATE cas_data SET data = X'00' WHERE cid = \(Self.key(genesis))"]
         )
         let storage = try await NodeStorage.openWhenFree(configuration: try configuration(root))
         let served = await storage.fetch([genesis])
@@ -202,11 +202,18 @@ final class SafetyNetCorruptStoreTests: XCTestCase {
 
     // MARK: - Harness
 
+    /// `cid`'s row key in a Volume store, as an SQL literal: a standard
+    /// CID is keyed by its digest.
+    private static func key(_ cid: String) -> String {
+        guard let digest = standardCIDDigest(cid) else { return "'\(cid)'" }
+        return "X'" + digest.map { String(format: "%02x", $0) }.joined() + "'"
+    }
+
     /// A copy of `fixture` whose `cid` bytes in the root chain's Volume store are damaged, opened.
     private func openDamaged(_ fixture: URL, cid: String) async throws -> NodeStorage {
         let root = try damagedCopy(
             of: fixture, database: "volumes/" + VolumeStores.fileName(["Nexus"]),
-            applying: ["UPDATE cas_data SET data = X'00' WHERE cid = '\(cid)'"]
+            applying: ["UPDATE cas_data SET data = X'00' WHERE cid = \(Self.key(cid))"]
         )
         return try await NodeStorage.openWhenFree(configuration: try configuration(root))
     }
