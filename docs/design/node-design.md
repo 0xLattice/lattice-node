@@ -82,10 +82,10 @@ executes it, and serves what it holds to peers, miners, operators and
 readers. The network's chain is the truth; a node holds a checked view of it.
 
 Lattice is a hierarchy of chains, not one chain
-([specification §1](https://github.com/0xLattice/Lattice/blob/59.4.0/docs/spec.md)):
+([specification §1](https://github.com/0xLattice/Lattice/blob/59.5.0/docs/spec.md)):
 each child is secured by work it inherits from its parent, keeps its own
 fork choice, and is hosted only by the nodes that opt into it
-([philosophy](https://github.com/0xLattice/Lattice/blob/59.4.0/docs/philosophy.md)).
+([philosophy](https://github.com/0xLattice/Lattice/blob/59.5.0/docs/philosophy.md)).
 So most outcomes are measured **per chain path**: a node can be at the tip of
 Nexus while a child three levels down has stopped.
 
@@ -101,7 +101,7 @@ When two conflict, the earlier one wins.
    invalid; every wait has a reason and a wake. A stall is a bug.
 3. **Security of each chain.** Blocks reach the network fast enough that few
    go stale, and each child keeps the share of parent work its security rests
-   on ([merged-mining security](https://github.com/0xLattice/Lattice/blob/59.4.0/docs/economics/merged-mining-security.md)).
+   on ([merged-mining security](https://github.com/0xLattice/Lattice/blob/59.5.0/docs/economics/merged-mining-security.md)).
 4. **Promises kept.** What the node tells an operator or a miner it has kept
    outlives a crash and a power loss: an acknowledged transaction, a pin, the
    configuration, a block it said it accepted.
@@ -519,6 +519,21 @@ Lattice or cashew: the walks resolve from a CID, so the node cannot hand
 them a decoded spec, block or index (a `ChainTree.connect` and
 `resolveBoundedContent` that take the chain's spec, or the cashew decode hook
 above).
+
+**What connect takes from the block before it (Lattice 59.5.0; no cache).**
+A connect job executes a branch in order, so each block's parent is the
+block executed just before it, decoded and checked against its CID. The run
+passes that verdict to `ChainTree.connect(_:after:)`, which gives validation
+the parent and the spec they share under the CIDs the block links; a block
+whose parent is not that verdict's is read as before. Same four-chain sync
+(macOS, 4 workers, three runs each, no trace): reads by CID 110,164 →
+74,459, bytes read 34.6 → 18.6 MB, block reads by connect 27,161 → 9,650
+(its own node, and the parent of each job's first block), its spec reads
+9,378 → 290; wall 9.22–9.27 s → 8.62–8.66 s, CPU 20.65–20.66 s →
+18.80–18.89 s. What repeats now is each block's own node, read again by
+connect after admission decoded it, the spec `resolveBoundedContent` reads
+for each body fetch, and in this chain of empty blocks the one empty
+transaction index and child index every block names.
 
 **What it says, item by item.**
 
@@ -1898,10 +1913,10 @@ modules.
 
 ## 8. Sources
 
-Lattice: [specification](https://github.com/0xLattice/Lattice/blob/59.4.0/docs/spec.md),
-[philosophy](https://github.com/0xLattice/Lattice/blob/59.4.0/docs/philosophy.md),
-[foundational architecture](https://github.com/0xLattice/Lattice/blob/59.4.0/docs/foundational-architecture.md),
-[merged-mining security](https://github.com/0xLattice/Lattice/blob/59.4.0/docs/economics/merged-mining-security.md).
+Lattice: [specification](https://github.com/0xLattice/Lattice/blob/59.5.0/docs/spec.md),
+[philosophy](https://github.com/0xLattice/Lattice/blob/59.5.0/docs/philosophy.md),
+[foundational architecture](https://github.com/0xLattice/Lattice/blob/59.5.0/docs/foundational-architecture.md),
+[merged-mining security](https://github.com/0xLattice/Lattice/blob/59.5.0/docs/economics/merged-mining-security.md).
 
 Bitcoin Core: [`validation.cpp`](https://github.com/bitcoin/bitcoin/blob/master/src/validation.cpp),
 [`txdb.cpp`](https://github.com/bitcoin/bitcoin/blob/master/src/txdb.cpp),
