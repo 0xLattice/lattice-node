@@ -25,15 +25,15 @@ let package = Package(
     dependencies: [
         .package(
             url: "https://github.com/0xLattice/Lattice.git",
-            exact: "59.5.0"
+            exact: "59.6.0"
         ),
         .package(
             url: "https://github.com/0xLattice/cashew.git",
-            exact: "5.3.0"
+            exact: "5.4.0"
         ),
         .package(
             url: "https://github.com/0xLattice/Ivy2.git",
-            exact: "3.3.1"
+            exact: "3.4.0"
         ),
         .package(
             url: "https://github.com/0xLattice/Tally.git",
@@ -41,7 +41,7 @@ let package = Package(
         ),
         .package(
             url: "https://github.com/0xLattice/VolumeBroker.git",
-            exact: "10.3.5"
+            exact: "10.3.6"
         ),
         // Lattice's own UInt256, declared for the core's and simulator's direct imports.
         .package(url: "https://github.com/0xLattice/UInt256.git", from: "2.0.0"),

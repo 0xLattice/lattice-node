@@ -363,12 +363,12 @@ extension ChainCore {
     /// parent state, which its connect judges) or the header of the block
     /// or of its predecessor is not held (its connect judges then too).
     func parentFact(of cid: String) -> CrossChainEvidenceRequirement? {
-        guard let to = tree.headerSnapshot(of: cid)?.parentStateCID else { return nil }
+        guard let to = tree.parentStateCID(of: cid) else { return nil }
         let empty = LatticeState.emptyHeader.rawCID
         guard to != empty else { return nil }
         let from: String
         if let predecessor = tree.parent(of: cid) {
-            guard let anchor = tree.headerSnapshot(of: predecessor)?.parentStateCID else { return nil }
+            guard let anchor = tree.parentStateCID(of: predecessor) else { return nil }
             from = anchor
         } else {
             from = empty
