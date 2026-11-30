@@ -249,11 +249,9 @@ its kept windows needs).
 
 A bundle sends a block's Volumes with one request.
 
-- **Recording.** Storing a block records its Volume roots in
-  `volume-bundles.db`, a cache beside the stores that nothing else reads and
-  whose failure costs only speed. For a block with no record the server
-  walks the same paths over its local content and records what it finds. A
-  root with nothing recorded bundles only itself.
+- **Recording.** A stored block's rows in its chain's block store are its
+  Volumes, and name the spec and policy module roots served with them. A
+  root that is no block held bundles only itself.
 - **Asking.** A content session asks, on its first miss, for the bundle of
   its root from the connected peers that advertised `volume-bundle`.
 - **Accounting.** A bundled Volume is verified, charged to the session and

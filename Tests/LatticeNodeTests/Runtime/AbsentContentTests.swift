@@ -55,7 +55,9 @@ final class AbsentContentTests: XCTestCase {
     }
 
     private func empty(_ host: TestNode) {
-        try? FileManager.default.removeItem(at: host.configuration.storagePath.appendingPathComponent("volumes"))
+        for directory in ["volumes", "blocks"] {
+            try? FileManager.default.removeItem(at: host.configuration.storagePath.appendingPathComponent(directory))
+        }
     }
 
     /// A node whose Volume stores were emptied (its state, in `state.db`,
@@ -298,12 +300,33 @@ final class AbsentContentTests: XCTestCase {
         await producerRuntime.stop()
     }
 
+    /// The node's own store lost, its block stores kept: a start seeds what
+    /// the Nexus genesis names again, and the node mines on its facts.
+    func testANodeWhoseOwnStoreWentSeedsTheGenesisAgain() async throws {
+        let node = try host(keyByte: 0x64)
+        do {
+            let storage = try await NodeStorage.openWhenFree(configuration: node.configuration)
+            let runtime = try await NodeRuntime.start(storage: storage, configuration: node.configuration, overlay: node.overlay)
+            _ = try await mine(runtime, paying(address()))
+            await runtime.stop()
+        }
+        try FileManager.default.removeItem(at: node.configuration.storagePath.appendingPathComponent("volumes"))
+        let storage = try await NodeStorage.openWhenFree(configuration: node.configuration)
+        let genesis = try await BlockHeader(rawCID: node.configuration.nexusGenesisCID).resolve(fetcher: storage)
+        let spec = try await XCTUnwrap(genesis.node).spec.resolve(fetcher: storage)
+        XCTAssertNotNil(spec.node, "the genesis's spec is held again")
+        let runtime = try await NodeRuntime.start(storage: storage, configuration: node.configuration, overlay: node.overlay)
+        _ = try await mine(runtime, paying(address()))
+        await runtime.stop()
+    }
+
     /// Retaining names content the store may have lost since it was
     /// fetched: what is held is retained, and the rest is no error.
     func testRetainingKeepsWhatIsHeldAndIgnoresWhatIsNot() async throws {
         let node = try host(keyByte: 0x63)
         let storage = try await NodeStorage.openWhenFree(configuration: node.configuration)
-        let genesis = node.configuration.nexusGenesisCID
+        // A constant the node's store holds.
+        let genesis = LatticeState.emptyHeader.rawCID
         let absent = try VolumeImpl<ChainSpec>(node: ChainSpec(
             maxNumberOfTransactionsPerBlock: 7, maxStateGrowth: 7, premine: 0,
             targetBlockTime: 7, initialReward: 7, halvingInterval: 7, halfLife: 7

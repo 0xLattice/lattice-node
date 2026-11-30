@@ -105,12 +105,15 @@ enum NetworkTransportTestPorts {
 }
 
 extension NodeStorage {
-    /// The root chain's Volume store (`VolumeStores.root`): Nexus's content,
-    /// scopes and counts, the constants, pins and the mempool's.
+    /// The node's own Volume store (`VolumeStores.root`): the constants,
+    /// specs and policy modules, pins and the mempool's.
     var broker: DiskBroker { stores.root }
 }
 
 extension NodeStorage {
-    /// The Volume store of the chain at `path`.
-    nonisolated func broker(at path: [String]) throws -> DiskBroker { try stores.store(at: path) }
+    /// The roots of the Volumes the chain at `path` holds for `block`, as a
+    /// set; nil when it holds none.
+    nonisolated func body(_ block: String, at path: [String] = ["Nexus"]) -> Set<String>? {
+        stores.opened(at: path)?.volumes(of: block).map(Set.init)
+    }
 }

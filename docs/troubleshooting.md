@@ -33,13 +33,13 @@ lattice wipe --root /var/lib/lattice
 
 ### `missingMaterializedVolume`
 
-A hosted child chain's genesis spec is in neither its Volume store nor
-`specs/`, or one of the node's own pending transactions is missing from its
+A hosted child chain's genesis spec is in neither the node's Volume store
+nor `specs/`, or one of the node's own pending transactions is missing from its
 store. Restore the whole backup set, or wipe.
 
 Other missing content does not stop the node: it reads what it needs from
 peers, each entry checked against its CID. A `state.db` copied without its
-`volumes/` therefore runs, but holds only what it has stored since. Its
+`blocks/` and `volumes/` therefore runs, but holds only what it has stored since. Its
 public read routes report the rest as not found. Sync it again to hold
 everything.
 

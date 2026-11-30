@@ -49,10 +49,10 @@ final class RetentionRulesTests: XCTestCase {
         try BlockHeader(node: try await runtime.mineBlock()).rawCID
     }
 
-    /// A mined block's body is pinned under the block's name once the block
-    /// is recorded, with its transaction; the chain's scope names neither.
-    /// Both survive a restart, which leaves pins as it finds them.
-    func testABodyIsPinnedUnderItsBlocksNameAndStaysAcrossARestart() async throws {
+    /// A mined block's body is in its chain's block store once the block is
+    /// recorded, with its transaction; the chain's scope names neither.
+    /// Both survive a restart.
+    func testABodyIsKeptWithItsBlockAndStaysAcrossARestart() async throws {
         let node = try host(keyByte: 0x81)
         var mined = ""
         var carried = ""
@@ -67,9 +67,7 @@ final class RetentionRulesTests: XCTestCase {
             mined = try await mine(runtime)
             let held = await NodeRuntime.transactionIDs(ofBlock: mined, fetcher: storage)
             XCTAssertEqual(held, [carried])
-            try await eventually("the body is pinned under the block's own name") {
-                try await Set(storage.broker.retainedRoots(scope: storage.scopes.body(mined))) == [mined, carried]
-            }
+            try await eventually("the body is kept with its block") { storage.body(mined) == [mined, carried] }
             let chain = try await Set(storage.broker.retainedRoots(scope: storage.scopes.chain))
             XCTAssertTrue(chain.isDisjoint(with: [mined, carried]), "a body is not the chain's to name")
             XCTAssertFalse(chain.isEmpty, "what its execution read and created is")
@@ -77,8 +75,7 @@ final class RetentionRulesTests: XCTestCase {
         }
 
         let reopened = try await NodeStorage.openWhenFree(configuration: node.configuration)
-        let pinned = try await Set(reopened.broker.retainedRoots(scope: reopened.scopes.body(mined)))
-        XCTAssertEqual(pinned, [mined, carried])
+        XCTAssertEqual(reopened.body(mined), [mined, carried])
         let body = await reopened.volume(mined)
         XCTAssertNotNil(body)
         let transaction = await reopened.volume(carried)
@@ -138,21 +135,19 @@ final class RetentionRulesTests: XCTestCase {
                 )
             }, fetchBundle: { _ in [] })
             _ = try await joiner.fetchChainBody(header.rawCID, remote: remote)
-            let unpinned = try await joiner.broker.retainedRoots(scope: joiner.scopes.body(header.rawCID))
-            XCTAssertEqual(unpinned, [], "nothing is stored before the block is found valid")
+            XCTAssertNil(joiner.body(header.rawCID), "nothing is stored before the block is found valid")
             let joinerBroker = await joiner.broker
             let transactions = try await joiner.storeValidBlock(
                 header.rawCID, at: ["Nexus"],
                 from: CoalescingFetcher(CompositeContentSource([joinerBroker, joiner.readCache]))
             )
             XCTAssertEqual(transactions, [try Mempool.cid(of: carried)], "key \(key)")
-            let pinned = try await Set(joiner.broker.retainedRoots(scope: joiner.scopes.body(header.rawCID)))
-            XCTAssertEqual(pinned, [header.rawCID, try Mempool.cid(of: carried)], "key \(key)")
+            XCTAssertEqual(joiner.body(header.rawCID), [header.rawCID, try Mempool.cid(of: carried)], "key \(key)")
         }
     }
 
     /// On recent a block found valid is stored without the state it read:
-    /// its body under its name, its spec and policy modules with the chain,
+    /// its body with the block, its spec and policy modules with the chain,
     /// and nothing else is written or pinned. Its body's fetch read no
     /// state.
     func testOnRecentAValidBlockIsStoredWithoutTheStateItRead() async throws {
@@ -193,7 +188,7 @@ final class RetentionRulesTests: XCTestCase {
         XCTAssertEqual(transactions, [carried], "an honest block names its transactions as the pool does")
         XCTAssertTrue(transactions.allSatisfy(CIDIdentity.isStandard), "the connect job uses them as read")
 
-        let body = try await Set(joiner.broker.retainedRoots(scope: joiner.scopes.body(mined)))
+        let body = try XCTUnwrap(joiner.body(mined))
         XCTAssertEqual(body, [mined, carried])
         let rules = try await Set(joiner.broker.retainedRoots(scope: joiner.scopes.rules(at: ["Nexus"])))
         XCTAssertFalse(rules.isEmpty, "the chain keeps the spec the block names")
@@ -252,8 +247,9 @@ final class RetentionRulesTests: XCTestCase {
             SubmitTransactionRequest(transaction: try transaction())
         ).transactionCID
         let mined = try await mine(runtime)
-        try await eventually("the body is pinned under the block's own name") {
-            try await storage.broker.retainedRoots(scope: storage.scopes.body(mined)).count == 2
+        // Executed, so its execution's store is done: nothing stores it again.
+        try await eventually("the block is executed and its body kept") {
+            try await storage.store.hasExecutedBlock(mined, at: ["Nexus"]) && storage.body(mined)?.count == 2
         }
         let chainBefore = try await storage.broker.retainedRoots(scope: storage.scopes.chain)
 
@@ -276,17 +272,20 @@ final class RetentionRulesTests: XCTestCase {
         await runtime.stop()
     }
 
-    /// A transaction two bodies carry is let go of with the second.
+    /// A transaction two bodies carry is each block's own copy: letting go
+    /// of one block keeps the other's, and the second takes the last.
     func testATransactionTwoBodiesCarryGoesWithTheSecond() async throws {
         let node = try host(keyByte: 0x83)
         let storage = try await NodeStorage.openWhenFree(configuration: node.configuration)
         let shared = try VolumeImpl<Transaction>(node: try transaction())
-        let storer = NodeImportStorage(storage: await storage.broker)
-        try await shared.store(storer: storer)
-        try await storer.commit()
-        let (first, second) = (storage.scopes.body("first"), storage.scopes.body("second"))
-        try await storage.broker.mergeRetainedRoots(scope: first, roots: [shared.rawCID])
-        try await storage.broker.mergeRetainedRoots(scope: second, roots: [shared.rawCID])
+        let walked = NodeImportStorage(storage: nil, keepsVolumes: true)
+        try await shared.store(storer: walked)
+        let taken = await walked.takeVolumes()
+        let volume = try XCTUnwrap(taken.first).volume
+        let blocks = try storage.stores.store(at: ["Nexus"])
+        try blocks.store(["first", "second"].map { block in
+            BlockStore.Block(cid: block, volumes: [SerializedVolume(root: block, entries: [block: Data(block.utf8)]), volume])
+        })
 
         await storage.releaseBody("first")
         let stillHeld = await storage.volume(shared.rawCID)

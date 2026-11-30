@@ -15,8 +15,8 @@ What a node writes to disk, how to bound it, and how to back it up.
   run/  log/               the miner's pidfile and log, when it mines here
   chains/Nexus/            the data directory
     state.db
-    volumes/               one Volume store per hosted chain
-    volume-bundles.db
+    blocks/                one block store per hosted chain
+    volumes/node.db        the node's own Volume store
     peers.json
     serving.json
     storage.lock
@@ -27,17 +27,17 @@ port, key or `state.db`.
 
 | File | Holds | If lost |
 |---|---|---|
-| `state.db` | Facts for every chain: headers, child proofs, indexes, sync cursors, each chain's state, the local mempool journal. | Restore with `volumes/`, or sync again. |
-| `volumes/<hash>.db` | One chain's content: block bodies, spec and policy modules. Nexus's file also holds the operator's pins and the mempool's. | Restore with `state.db`, or sync again. |
-| `volume-bundles.db` | A cache of which Volumes are served together. | Rebuilt from local content. |
+| `state.db` | Facts for every chain: headers, child proofs, indexes, sync cursors, each chain's state, the local mempool journal. | Restore with `blocks/` and `volumes/`, or sync again. |
+| `blocks/<hash>.db` | One chain's block bodies, each block's together. | Restore with `state.db`, or sync again. |
+| `volumes/node.db` | What is the node's: constants, the Nexus genesis's spec, each chain's spec and policy modules, the operator's pins and the mempool's. | Restore with `state.db`, or sync again. |
 | `peers.json` | Peers the node has reached ([Networking](networking.md#remembered-peers)). | The node relearns them. |
 | `serving.json` | Peers' serving standing ([Networking](networking.md#serving-standing)). | Standings are lost. |
 | `identity/Nexus.key` | The node's identity. | The node gets a new identity; peers that pinned the old key refuse it. |
 
-`state.db` and `volumes/` are one recovery unit: back them up and restore
-them together.
+`state.db`, `blocks/` and `volumes/` are one recovery unit: back them up
+and restore them together.
 
-A chain's Volume store is named by the SHA-256 of its path:
+A chain's block store is named by the SHA-256 of its path:
 `printf %s Nexus/Alpha | shasum -a 256` gives the name of `Nexus/Alpha`'s.
 
 ## What a node keeps

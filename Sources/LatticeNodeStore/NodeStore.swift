@@ -177,9 +177,14 @@ extension RetainedRootMergeBroker {
         guard !roots.isEmpty else { return }
         try await mergeRetainedRoots(scope: owner, roots: roots)
     }
+}
 
+extension RetainedRootReleaseBroker {
+    /// `roots` leave the owner's scope, and what no scope then names goes
+    /// with them (an advance of the scope would leave it for the sweep).
     package func release(_ roots: Set<String>, owner: String) async throws {
-        let kept = try await retainedRoots(scope: owner).filter { !roots.contains($0) }
-        try await advanceRetainedRoots(scope: owner, roots: kept)
+        let gone = try await retainedRoots(scope: owner).filter(roots.contains)
+        guard !gone.isEmpty else { return }
+        _ = try await releaseRetainedRoots(scope: owner, roots: gone.sorted())
     }
 }

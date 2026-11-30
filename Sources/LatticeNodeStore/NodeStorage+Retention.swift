@@ -17,14 +17,11 @@ import LatticeNodeSupport
 /// - When the operator does not keep all state, a chain's rules scope holds
 ///   its spec and the policy modules the spec names, which every block of
 ///   the chain reads, until it is no longer hosted.
-/// - A block's body, its own Volume and its transactions', is pinned under
-///   the name of that block on its chain: two blocks that carry one
-///   transaction each keep it, and letting go of one block lets go of
-///   nothing the other names.
+///
+/// A block's body is no scope's: it is its chain's block store's rows
+/// (`BlockStore`), and goes with them.
 package struct RetentionScopes: Sendable {
     package let chain: String
-
-    package var bodyPrefix: String { chain + ":body:" }
 
     package var readsPrefix: String { chain + ":reads:" }
 
@@ -43,14 +40,10 @@ package struct RetentionScopes: Sendable {
     /// The Volumes the operator named on the private port.
     package var operatorPins: String { chain + ":operator" }
 
-    package func body(_ blockCID: String, at path: ChainPath = ["Nexus"]) -> String {
-        bodyPrefix + path.joined(separator: "/") + ":" + blockCID
-    }
-
-    /// The block a body scope names. A CID holds no colon, so the last one
+    /// The block a reads scope names. A CID holds no colon, so the last one
     /// ends the chain's path.
-    package func block(named scope: String, after prefix: String? = nil) -> (path: ChainPath, cid: String)? {
-        let name = scope.dropFirst((prefix ?? bodyPrefix).count)
+    package func block(named scope: String, after prefix: String) -> (path: ChainPath, cid: String)? {
+        let name = scope.dropFirst(prefix.count)
         guard let colon = name.lastIndex(of: ":") else { return nil }
         return (name[..<colon].split(separator: "/").map(String.init), String(name[name.index(after: colon)...]))
     }
@@ -63,20 +56,6 @@ package struct RetentionScopes: Sendable {
 /// again by whatever reads it next.
 extension NodeStorage {
     package nonisolated var scopes: RetentionScopes { RetentionScopes(chain: retentionScope) }
-
-    /// Pins what storing a block wrote: its `body`, the block's own Volume
-    /// and its transactions', under the block's name, and the rest, its
-    /// spec and its policy modules (and for a genesis the empty state it
-    /// starts from), where the state scheme keeps them
-    /// (`StateBackend.keepStored`). A body root this store lacks refuses
-    /// the pin whole.
-    package nonisolated func retainStored(
-        _ roots: [String], body: [String], ofBlock blockCID: String, at path: ChainPath = ["Nexus"]
-    ) async throws {
-        let named = Set(body)
-        try await stores.store(at: path).mergeRetainedRoots(scope: scopes.body(blockCID, at: path), roots: named.sorted())
-        try await stateBackend.keepStored(roots.filter { !named.contains($0) }, ofBlock: blockCID, at: path)
-    }
 
     /// The spec a block names and the policy modules that spec names, as
     /// `fetcher` reads them.
@@ -100,11 +79,11 @@ extension NodeStorage {
         }
     }
 
-    /// Lets go of a block's body. What another block's body or the chain
-    /// also names stays.
+    /// Lets go of a block's body: its rows in its chain's block store.
+    /// Another block's rows are its own.
     package nonisolated func releaseBody(_ blockCID: String, at path: ChainPath = ["Nexus"]) async {
         do {
-            try await release(scope: scopes.body(blockCID, at: path), at: path)
+            try stores.opened(at: path)?.remove(blockCID)
         } catch {
             syncTrace("body of \(blockCID) not released: \(error)")
         }
@@ -123,15 +102,16 @@ extension NodeStorage {
         }
     }
 
-    /// At a start with `none`: lets go of every executed body pinned under
-    /// its block's name but each chain's tip.
+    /// At a start with `none`: lets go of every executed body its chain's
+    /// block store holds but each chain's tip.
     package nonisolated func letGoOfBodies(except tips: [ChainPath: String]) async {
         guard configuration.blockBodies == .none else { return }
         do {
-            for (_, scope) in try await stores.retainedScopes(prefix: scopes.bodyPrefix) {
-                guard let (path, cid) = scopes.block(named: scope), tips[path] != cid,
-                      try await store.hasExecutedBlock(cid, at: path) else { continue }
-                await letGo(ofBodies: [cid], at: path)
+            for (path, blocks) in stores.byChain {
+                for cid in try blocks.blocks() where tips[path] != cid {
+                    guard try await store.hasExecutedBlock(cid, at: path) else { continue }
+                    await letGo(ofBodies: [cid], at: path)
+                }
             }
         } catch {
             syncTrace("bodies not let go of at start: \(error)")
@@ -140,8 +120,8 @@ extension NodeStorage {
 
     // MARK: - Operator pins
 
-    /// The Volumes the operator pinned, kept in the root chain's store
-    /// whichever chain's they are.
+    /// The Volumes the operator pinned, kept in the node's store whichever
+    /// chain's they are.
     package nonisolated func operatorPins() async -> [String] {
         (try? await stores.root.retainedRoots(scope: scopes.operatorPins)) ?? []
     }
@@ -149,8 +129,8 @@ extension NodeStorage {
     /// Pins the Volume `root` names, already stored or as the operator
     /// provides it in `entries`, each checked against its CID. The node does
     /// not look inside it or follow what it names.
-    /// One a chain's store holds is copied into the root's, which keeps
-    /// every pin.
+    /// One a chain's block store holds is copied into the node's, which
+    /// keeps every pin.
     package nonisolated func pin(_ root: String, entries: [String: Data]?) async throws {
         let broker = stores.root
         if await !broker.hasVolume(root: root) {
@@ -159,7 +139,9 @@ extension NodeStorage {
                 throw NodeStorageError.missingMaterializedVolume(root)
             }
             guard let validated = try? ValidatedVolume(validating: volume) else { throw NodeStorageError.invalidVolume(root) }
-            try await broker.storeVolumesLocal([validated])
+            // Stored and pinned at once: no release comes between.
+            try await broker.storeVolumesLocal([validated], retaining: [scopes.operatorPins: [root]])
+            return
         }
         try await broker.mergeRetainedRoots(scope: scopes.operatorPins, roots: [root])
     }
@@ -200,10 +182,9 @@ extension NodeStorage {
     }
 
     /// Everything kept only for the chain at `path` goes, content first:
-    /// its Volume store, with every body, read, window, rule, count and
-    /// staged node it held; its local and pooled transactions (pinned in
-    /// the root's store) and its blocks' cached bundles; then its facts, in
-    /// one transaction. What another chain needs is in that chain's own
+    /// its block store, with every body; its rules and its blocks' reads in
+    /// the node's store; its local and pooled transactions (pinned in the
+    /// node's store); then its facts, in one transaction. What another chain needs is in that chain's own
     /// store, and the operator's pins in the root's. A fact naming content
     /// that is gone is no fault: it is read again from peers
     /// (NODE-STORAGE-002.f), so a release cut short leaves a store the
@@ -213,11 +194,15 @@ extension NodeStorage {
         let chain = path.joined(separator: "/")
         do {
             stores.remove(at: path)
+            let broker = stores.root
+            try await release(scope: scopes.rules(at: path), in: broker)
+            for scope in try await broker.retainedScopes(prefix: scopes.readsPrefix + chain + ":") {
+                try await release(scope: scope, in: broker)
+            }
             for item in try await localTransactions() where item.transaction.body.node?.chainPath == path {
                 try await removeLocalTransaction(item.transactionCID)
             }
             try await releaseLivePool(of: path)
-            try bundles.forget(try await store.ownBlocks(path))
             let blocks = try await store.forget(path)
             logLine("lattice-node: \(chain) is not hosted: let go of its data (\(blocks) blocks)")
             return true
@@ -233,12 +218,11 @@ extension NodeStorage {
         if !roots.isEmpty { try await broker.releaseRetainedRoots(scope: scope, roots: roots) }
     }
 
-    /// Lets go of everything `scope` names in the store of the chain at
-    /// `path`; nothing when that store is not open (the chain is not
-    /// hosted).
+    /// Lets go of everything `scope` names in the node's store; nothing
+    /// when the chain at `path` is not hosted (its scopes went with it).
     package nonisolated func release(scope: String, at path: ChainPath) async throws {
-        guard let broker = stores.opened(at: path) else { return }
-        try await release(scope: scope, in: broker)
+        guard stores.opened(at: path) != nil else { return }
+        try await release(scope: scope, in: stores.root)
     }
 
     // MARK: - State

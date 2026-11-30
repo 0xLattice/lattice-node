@@ -89,8 +89,7 @@ final class ChildBlockBuildTests: XCTestCase {
         XCTAssertNil(built.previous)
         let held = await storage.stores.anyChain.fetchDataLocal(cid: built.blockCID)
         XCTAssertNotNil(held, "the block's body is stored")
-        let retained = try await storage.broker(at: Self.alpha).retainedRoots(scope: storage.scopes.body(built.blockCID, at: Self.alpha))
-        XCTAssertTrue(retained.contains(built.blockCID), "and retained")
+        XCTAssertEqual(storage.body(built.blockCID, at: Self.alpha)?.contains(built.blockCID), true, "with its block")
         await XCTAssertThrowsErrorAsync(
             try await node.buildChildBlock(BuildChildBlockRequest(chainPath: ["Nexus", "Beta"]))
         )

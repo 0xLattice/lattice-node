@@ -107,12 +107,12 @@ extension NodeStorage {
         return try await store.stageNodeFacts(durable, logID: logID)
     }
 
-    /// A trace line's account of one store: its Volumes, their entries, the
-    /// entries' bytes and their CIDs' text, and the roots it retains.
-    package static func storedLine(_ volumes: [ValidatedVolume], _ retaining: [String: [String]]) -> String {
-        let entries = volumes.flatMap(\.volume.entries)
+    /// A trace line's account of what a block store took: its Volumes,
+    /// their entries, the entries' bytes and their CIDs' text.
+    package static func storedLine(_ volumes: [SerializedVolume]) -> String {
+        let entries = volumes.flatMap(\.entries)
         return "volumes \(volumes.count) entries \(entries.count) bytes \(entries.reduce(0) { $0 + $1.value.count })"
-            + " cidBytes \(entries.reduce(0) { $0 + $1.key.utf8.count }) retained \(retaining.values.reduce(0) { $0 + $1.count })"
+            + " cidBytes \(entries.reduce(0) { $0 + $1.key.utf8.count })"
     }
 
     /// Retains the roots this store holds, and returns the ones it lacks.
@@ -178,26 +178,46 @@ extension NodeStorage {
         ]))
     }
 
-    /// Stores a block and pins what was stored: its body is what `fetcher`,
-    /// the content it was stored from, says it carries.
+    /// Stores a block: its body is what `fetcher`, the content it was
+    /// stored from, says it carries, in its chain's block store; the rest
+    /// (its spec and policy modules, and for a genesis the empty state it
+    /// starts from) in the node's, where the state scheme keeps it
+    /// (`StateBackend.keepStored`). Returns every root stored.
+    @discardableResult
     package nonisolated func storingAndRetaining(
         _ header: BlockHeader, at path: ChainPath, from fetcher: any Fetcher,
         _ store: (NodeImportStorage) async throws -> Void
     ) async throws -> [String] {
         let blockCID = header.rawCID
-        let storage = NodeImportStorage(storage: try stores.store(at: path))
+        let storage = NodeImportStorage(storage: nil, keepsVolumes: true)
         try await store(storage)
-        try await storage.commit()
-        // Read once the block's content is stored: the witness is read
-        // through the block's transactions.
-        let witness = await receiptWitness(of: header, fetcher: fetcher)
-        for volume in witness { try await storage.store(volume: volume) }
-        try await storage.commit()
-        let roots = await storage.takeStoredVolumeRoots()
-        let body = [blockCID] + (try await Self.carriedTransactionIDs(ofBlock: blockCID, fetcher: fetcher))
-            + witness.map(\.root)
-        try await retainStored(roots, body: body, ofBlock: blockCID, at: path)
-        return roots
+        let content = await storage.takeVolumes().map(\.volume)
+        // The witness is read through the block's transactions, which may
+        // be only in what was just walked.
+        var entries: [String: Data] = [:]
+        for volume in content { entries.merge(volume.entries) { first, _ in first } }
+        let walked = Overlay(entries: entries, base: fetcher)
+        let witness = await receiptWitness(of: header, fetcher: walked)
+        let body = Set([blockCID] + (try await Self.carriedTransactionIDs(ofBlock: blockCID, fetcher: walked)) + witness.map(\.root))
+        var volumes: [String: SerializedVolume] = [:]
+        for volume in content + witness { volumes[volume.root] = volume }
+        let rest = volumes.values.filter { !body.contains($0.root) }
+        try await stateBackend.keepStored(rest, ofBlock: blockCID, at: path, fetcher: walked)
+        try stores.store(at: path).store([BlockStore.Block(
+            cid: blockCID, volumes: volumes.values.filter { body.contains($0.root) }, rules: rest.map(\.root)
+        )])
+        return volumes.keys.sorted()
+    }
+
+    /// `base`, with `entries` read first.
+    private struct Overlay: Fetcher {
+        let entries: [String: Data]
+        let base: any Fetcher
+
+        func fetch(rawCid: String) async throws -> Data {
+            if let held = entries[rawCid] { return held }
+            return try await base.fetch(rawCid: rawCid)
+        }
     }
 
     /// The transactions a block carries, by CID, as storing the block
@@ -270,10 +290,10 @@ extension NodeStorage {
     package nonisolated func storeValidBlocks(
         _ blocks: [(cid: String, decoded: Block?)], at path: ChainPath, from fetcher: any Fetcher
     ) async throws -> [String: [String]] {
-        var stored: [String: SerializedVolume] = [:]
+        var bodies: [BlockStore.Block] = []
+        var kept: [String: SerializedVolume] = [:]
         var retaining: [String: [String]] = [:]
         var carried: [String: [String]] = [:]
-        var bundled: [(root: String, roots: [String])] = []
         // A chain's blocks all name its genesis's spec (spec continuity):
         // its rules are read once for the job, not once a block.
         var rulesBySpec: [String: Set<String>] = [:]
@@ -312,22 +332,25 @@ extension NodeStorage {
                 }
                 let body = roots.subtracting(rules).union([cid] + transactions)
                 let (rulesScope, rest) = backend.keepWithValidBlock(roots.subtracting(body), rules: rules, at: path)
-                for volume in volumes where body.contains(volume.root) || rest.contains(volume.root) {
-                    stored[volume.root] = volume
-                }
-                retaining[scopes.body(cid, at: path), default: []] += body.sorted()
+                bodies.append(BlockStore.Block(
+                    cid: cid, volumes: volumes.filter { body.contains($0.root) }, rules: roots.subtracting(body).sorted()
+                ))
+                for volume in volumes where rest.contains(volume.root) { kept[volume.root] = volume }
                 retaining[rulesScope, default: []] += rest.sorted()
                 carried[cid] = transactions
-                bundled.append((cid, roots.sorted()))
             } catch {
                 syncTrace("body of \(cid) not stored: \(error)")
                 break
             }
         }
-        let volumes = try stored.keys.sorted().compactMap { try stored[$0].map(ValidatedVolume.init(trusting:)) }
-        syncTrace("stored body \(Self.storedLine(volumes, retaining))")
-        try await stores.store(at: path).storeVolumesLocal(volumes, retaining: retaining.filter { !$0.value.isEmpty })
-        bundles.record(bundled)
+        let store = try stores.store(at: path)
+        // The rules first, in the node's store: a block names them.
+        let rules = try kept.keys.sorted().compactMap { try kept[$0].map(ValidatedVolume.init(trusting:)) }
+        if !rules.isEmpty {
+            try await stores.root.storeVolumesLocal(rules, retaining: retaining.filter { !$0.value.isEmpty })
+        }
+        syncTrace("stored body \(Self.storedLine(bodies.flatMap(\.volumes)))")
+        try store.store(bodies)
         return carried
     }
 
@@ -346,41 +369,23 @@ extension NodeStorage {
     }
 
     /// The Volume roots served together for `rootCID`, its own first: the
-    /// content `storeBlockContent` defines for that block. Recorded when the
-    /// block was stored; for a block stored before bundles were recorded, the same
-    /// walk over local content only, recorded once it completes. A root that
-    /// is no block this node holds whole bundles only itself.
+    /// content `storeBlockContent` defines for that block and its rules,
+    /// as its block store recorded it. A root that is no block this node
+    /// holds bundles only itself. A served bundle names no chain, so this
+    /// asks every block store: a known cost per bundle served.
     package nonisolated func volumeBundle(_ rootCID: String) async -> [String] {
-        // A recording outlives a store a start removed: one whose block is
-        // no longer held is not advertised. A served bundle names no chain,
-        // so this asks every store: a known cost per bundle served.
-        if let recorded = bundles.bundle(root: rootCID) {
-            return await stores.anyChain.hasVolume(root: rootCID) ? recorded : [rootCID]
+        for (_, store) in stores.byChain {
+            if let bundle = store.bundle(rootCID) { return bundle }
         }
-        // Not a block this node holds: nothing to walk, and nothing to say.
-        guard let bytes = await stores.anyChain.fetchDataLocal(cid: rootCID), Block(data: bytes) != nil else {
-            return [rootCID]
-        }
-        let walked = NodeImportStorage(storage: nil)
-        do {
-            try await BlockHeader(rawCID: rootCID).storeBlockContent(fetcher: localFetcher(.anyChain), storer: walked)
-        } catch {
-            syncTrace("volume bundle of \(rootCID) not walked: \(error)")
-            return [rootCID]
-        }
-        let witness = await receiptWitness(of: BlockHeader(rawCID: rootCID), fetcher: localFetcher(.anyChain)).map(\.root)
-        let roots = Set(await walked.takeStoredVolumeRoots() + witness).sorted()
-        bundles.record(root: rootCID, roots: roots)
-        return [rootCID] + roots.filter { $0 != rootCID }
+        return [rootCID]
     }
 
     package nonisolated func storeMinedBlock(
         _ header: BlockHeader, _ block: Block, at path: ChainPath, fetcher: any Fetcher
     ) async throws -> FlatDictionary<BlockHeader> {
-        let roots = try await storingAndRetaining(header, at: path, from: fetcher) { storage in
+        try await storingAndRetaining(header, at: path, from: fetcher) { storage in
             try await header.storeBlockContent(fetcher: fetcher, storer: storage)
         }
-        bundles.record(root: header.rawCID, roots: roots)
         guard let children = try await block.children.resolve(fetcher: fetcher).node else {
             throw NodeStorageError.missingMaterializedVolume(block.children.rawCID)
         }
@@ -409,10 +414,9 @@ extension NodeStorage {
                 // contribution) is stored and carried.
                 frontier.append((block, childPath, proof))
                 guard evidence.contribution != nil else { continue }
-                let roots = try await storingAndRetaining(child, at: childPath, from: localFetcher) { storage in
+                try await storingAndRetaining(child, at: childPath, from: localFetcher) { storage in
                     try await child.storeBlockContent(fetcher: localFetcher, storer: storage)
                 }
-                bundles.record(root: child.rawCID, roots: roots)
                 guard let grandchildren = try await block.children.resolve(fetcher: localFetcher).node else { continue }
                 carried.append(MinedGrind.Carried(
                     path: childPath, block: block, children: grandchildren, proof: proof, evidence: evidence
