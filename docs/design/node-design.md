@@ -150,7 +150,7 @@ from the sync benchmark (`Benchmarks/sync`).
 | 6 Change | Components with no conventional equivalent, each with its reason | this document | Each justified in writing | One, the core with its simulator (§5); counted state went in §4.9c |
 | 6 Change | Review rounds per change; repeated holes of one kind | review | A second round of the same kind stops the change | The write-behind layer took four rounds of ordering holes |
 | 6 Change | The largest files, where unrelated changes meet | code | No source file over 1,000 lines | None under `Sources/` over 1,000 (test files are not counted); the largest is the chain reads (`ChainReads.swift`), 921 lines, after the daemon's command, the loop, its API and the chain core were split by concern (§4.1) |
-| 7 Cost | CPU, peak memory, disk kept, disk written, bandwidth; root alone and per extra chain | benchmark, node | The root on one CPU at 5 ms a block and 256 MiB; a chain's writes per block do not grow with the chains hosted | Pinned to one Linux CPU, the four-chain sync after the redesign: 6.0 ms CPU a block (8.5 before), 166 MiB peak (171), 1.54 GB written (2.87); peak memory within its target; CPU not yet within it on four chains. Root alone, pinned Linux (2,001 blocks, main 7c15c86d, three runs): 4.35–4.39 ms a block and 92 MiB, within target. On macOS each added chain of 1,498 blocks costs about 5.8–7.1 s CPU, 18–26 MiB memory, 11–13 MiB kept, 12 MiB of bandwidth, and, with a Volume store per chain (schema epoch 50), 176–192 MiB written (120–131 KiB a block), flat with the chains already hosted, against 307–483 MiB (210–330 KiB a block) rising before, at CPU within 3% and about thirteen open files a chain (§2, §4.9b) |
+| 7 Cost | CPU, peak memory, disk kept, disk written, bandwidth; root alone and per extra chain | benchmark, node | The root on one CPU at 5 ms a block and 256 MiB; a chain's writes per block do not grow with the chains hosted | Pinned to one Linux CPU, the four-chain sync after §4.9d (9,086 blocks, three runs): 2.76 ms CPU a block (2.98–3.02 before), 25.8 KB written a block (72), 119 MiB peak (139); earlier, after the redesign: 6.0 ms CPU a block (8.5 before), 166 MiB peak (171), 1.54 GB written (2.87); peak memory within its target; CPU not yet within it on four chains. Root alone, pinned Linux (2,001 blocks, main 7c15c86d, three runs): 4.35–4.39 ms a block and 92 MiB, within target. On macOS each added chain of 1,498 blocks costs about 5.8–7.1 s CPU, 18–26 MiB memory, 11–13 MiB kept, 12 MiB of bandwidth, and, with a Volume store per chain (schema epoch 50), 176–192 MiB written (120–131 KiB a block), flat with the chains already hosted, against 307–483 MiB (210–330 KiB a block) rising before, at CPU within 3% and about thirteen open files a chain (§2, §4.9b) |
 | 8 Transfers | Time from deposit to withdrawal on a parent–child pair; share that complete | network, tests | Every transfer completes; in the time its two chains' confirmations take | Not measured |
 | 9 Availability | Content requests served; how long a body stays unavailable; hosts per chain | node, network | Two hosts per chain keep every body; none unavailable for an hour | Not measured |
 | 10 Mining | Time to answer a template request and a submission; share of work on stale templates | node | A template in 100 ms and a submission in 50 ms at the 99th percentile; at most 1% of work on stale templates | Measurable, not yet read from a running node: `/metrics` reports both answer times as histograms and the submissions on work whose tip was no longer the act-on tip (operator guide, Observability) |
@@ -1954,12 +1954,39 @@ block's rows name the rules its bundle serves. Written 539 → 279–281 MiB
 CPU 13.6–14.0 → 12.7 s, wall 5.4–5.6 → 5.1 s, disk 79 → 48 MiB. The target,
 30 KB a block, is missed by 5%. The largest table left is `accepted_blocks`
 (72 MiB): a block's row is touched by its weigh, its execution and its work
-in different commits, a page each; the block's status kept in the facts'
-own log, appended, is the next lever. Two findings on the way: a pin an
+in different commits, a page each. Two findings on the way: a pin an
 owner released was advanced away, which leaves what no scope names for the
 next start's sweep (the mempool's transactions); it is released now, which
 deletes it then. And the Nexus genesis is a block of the root chain's block
 store, seeded at boot, so its bundle is served with no walk.
+
+**Result, stage 3 (schema epoch 55, measured on macOS, two runs).** The
+updates were the cost: skipping them (a measurement, not a fix) took
+`accepted_blocks` from 72 to 17 MiB. Its rows are now appended with a rowid
+in the order blocks are weighed and found by a unique index on (chain,
+block): a block's validation and work come a few commits after its weigh
+and update a page that is near the tail and often already dirty. The table
+and its index together write 18 MiB, where the table alone wrote 72.
+Written 281 → 224 MiB (643 at the start of §4.9d: −65%), **25.2 KB a
+block: the target met**. CPU 12.7–12.8 s, wall 5.0 s, disk 51 MiB,
+unchanged. Moving the status into the facts' log, considered first, was
+not needed: the same rule as stage 1 (rows appended, one narrow index at
+the random key) was enough, with no new mechanism.
+
+**Eight chains (Nexus, Alpha, six leaves; 21,078 blocks; macOS, two runs
+each), before §4.9d (76476444) against stage 3.** Written 1,654–1,659 →
+587 MiB (−65%), 78.6 → 28.5 KB a block; CPU 35.2–35.6 → 32.8 s, wall
+15.3–15.5 → 13.8 s, peak memory 277 → 243–246 MiB, disk 179–181 → 122 MiB.
+A block costs about 13% more written on eight chains than on four (25.2
+KB), against 9% before. Not yet measured by table; the likely cause is that the facts and the block index are one `state.db`
+for every chain, so its random keys spread over more pages as chains are
+added. Still under the target, but not flat with the chains hosted, which
+outcome 7 asks; a `state.db` per chain is the lever if it grows further.
+
+**Pinned Linux (CI, one CPU, four-chain sync, 9,086 blocks, three runs
+each), before §4.9d (76476444) against stage 3.** CPU 2.98–3.02 → 2.76–2.77
+ms a block (−8%), written 72 → 25.8 KB a block, peak memory 138–139 → 119–120
+MiB, kept 85 → 63 MiB.
 
 ### 4.10 Workers and scheduling
 
@@ -2340,9 +2367,9 @@ compatibility or correctness.
 - Store chain history written once, in order, one record per block
   (§4.9d): done. Facts (the id index went, DAG-CBOR payloads), then bodies
   (a block store per chain, rows appended, one index by CID; the bundle
-  cache, the per-chain broker and the body scopes went): 72 → 31 KB
-  written a block. Next: a block's status in the facts' log, not an
-  updated row.
+  cache, the per-chain broker and the body scopes went), then the block
+  index appended by rowid: 72 → 25 KB written a block, the 30 KB target
+  met.
 
 *Exit:* a simpler storage model with measured benefits and a written recovery
 contract.
