@@ -57,6 +57,7 @@
   - [4.9 State and its retention](#49-state-and-its-retention)
   - [4.9a Decision: receipt proofs travel with the child block](#49a-decision-receipt-proofs-travel-with-the-child-block)
   - [4.9b Storage: three requirements, one mechanism (Phase 4 analysis)](#49b-storage-three-requirements-one-mechanism-phase-4-analysis)
+  - [4.9c Decision: current state by position, recent state by hash (Phase 4)](#49c-decision-current-state-by-position-recent-state-by-hash-phase-4)
   - [4.10 Workers and scheduling](#410-workers-and-scheduling)
   - [4.11 Mempool and the operator's promises](#411-mempool-and-the-operators-promises)
   - [4.12 Representation: identifiers and wire format](#412-representation-identifiers-and-wire-format)
@@ -143,9 +144,9 @@ from the sync benchmark (`Benchmarks/sync`).
 | 3 Security | For each child, the share of parent hash rate whose templates commit it | network | Every template of a node hosting the child commits it | Not measured |
 | 4 Promises | Acknowledged transactions or accepted blocks lost after a crash or power loss | tests | Zero | Zero in tests |
 | 5 Compatibility | Partitions or refused messages between this version and the previous | two-version runs | Zero | Zero in CI |
-| 6 Change | Layers a change to each concern crosses | code | One for each | Most cross one; state retention, one for a setting's policy (`StateBackend`) and three or more for its counted mechanism; identifiers are in 32 files (§5) |
+| 6 Change | Layers a change to each concern crosses | code | One for each | Most cross one; state storage one since §4.9c (it was three or more for the counted mechanism); identifiers are in 32 files (§5) |
 | 6 Change | Rules a caller must keep that the code does not enforce | code, review | Zero beyond the write order | Zero for writes |
-| 6 Change | Components with no conventional equivalent, each with its reason | this document | Each justified in writing | Two (§5) |
+| 6 Change | Components with no conventional equivalent, each with its reason | this document | Each justified in writing | One, the core with its simulator (§5); counted state went in §4.9c |
 | 6 Change | Review rounds per change; repeated holes of one kind | review | A second round of the same kind stops the change | The write-behind layer took four rounds of ordering holes |
 | 6 Change | The largest files, where unrelated changes meet | code | No source file over 1,000 lines | None under `Sources/` over 1,000 (test files are not counted); the largest is the chain reads (`ChainReads.swift`), 921 lines, after the daemon's command, the loop, its API and the chain core were split by concern (§4.1) |
 | 7 Cost | CPU, peak memory, disk kept, disk written, bandwidth; root alone and per extra chain | benchmark, node | The root on one CPU at 5 ms a block and 256 MiB; a chain's writes per block do not grow with the chains hosted | Pinned to one Linux CPU, the four-chain sync after the redesign: 6.0 ms CPU a block (8.5 before), 166 MiB peak (171), 1.54 GB written (2.87); peak memory within its target; CPU not yet within it on four chains. Root alone, pinned Linux (2,001 blocks, main 7c15c86d, three runs): 4.35–4.39 ms a block and 92 MiB, within target. On macOS each added chain of 1,498 blocks costs about 5.8–7.1 s CPU, 18–26 MiB memory, 11–13 MiB kept, 12 MiB of bandwidth, and, with a Volume store per chain (schema epoch 50), 176–192 MiB written (120–131 KiB a block), flat with the chains already hosted, against 307–483 MiB (210–330 KiB a block) rising before, at CPU within 3% and about thirteen open files a chain (§2, §4.9b) |
@@ -1103,8 +1104,8 @@ state and its marker together.
 
 | File | Holds | Settings |
 |---|---|---|
-| `state.db` (schema epoch 50) | facts (kept forever), accepted blocks, headers, child indexes, proofs, stream cursors, the local mempool journal, state diffs for the window, the weigh log id | WAL, `synchronous=FULL`; one writer, one reader; the store's actor on its own serial queue |
-| `volumes/<hash>.db` | one per hosted chain, named by the SHA-256 of its path: its content by hash (bodies, transactions, state trie nodes, its rules), its retention scopes and counted roots; the root's also the constants, specs, policy modules, pins and the mempool's (VolumeBroker 10.3.1) | WAL, `synchronous=FULL` |
+| `state.db` (schema epoch 52) | facts (kept forever), accepted blocks, headers, child indexes, proofs, stream cursors, the local mempool journal, each hosted chain's state by position and its window's by hash (§4.9c), the weigh log id | WAL, `synchronous=FULL`; one writer, one reader; the store's actor on its own serial queue |
+| `volumes/<hash>.db` | one per hosted chain, named by the SHA-256 of its path: its content by hash (bodies, transactions, receipt sidecars, its rules) and its retention scopes; the root's also the constants, specs, policy modules, pins and the mempool's (VolumeBroker 10.3.6) | WAL, `synchronous=FULL` |
 | `volume-bundles.db` | a cache of which Volumes a block's bundle holds | WAL, `synchronous=NORMAL`; may be deleted |
 
 A different schema epoch, genesis or set of tables means "wipe required".
@@ -1133,6 +1134,11 @@ SSDs; this node's whole state is under 100 MB. **Ease of change.** Easy for
 the stores themselves. **Judgment.** Keep SQLite.
 
 ### 4.9 State and its retention
+
+**Superseded by §4.9c (schema epoch 52):** state is no longer kept in the
+Volume stores, and the counted, window, staging and state-diff mechanism
+below is gone; the scopes for bodies, rules, reads and pins remain. The
+section is kept as the record of what was replaced.
 
 **What.** Each hosted chain's Volume store (`volumes/<hash>.db`, §4.9b) keeps what a named scope retains; a release reclaims
 whatever no scope or count still names, in the same transaction; a full
@@ -1470,6 +1476,277 @@ the one store (101 against 100 MiB), with under 1 MiB of free pages.
   syncs them again.
 - An acknowledged transaction is journaled before it is acknowledged.
 
+### 4.9c Decision: current state by position, recent state by hash (Phase 4)
+
+**Why now.** §5 names one component with no conventional equivalent that
+goes "when an objective needs it": content-addressed state retained by
+counts on disk. Two objectives need it now. Outcome 6: a change to the
+counted mechanism crosses three or more layers (`StateBackend`, the loop's
+`Counts` and `Retention`, the retention and state-diff store files,
+VolumeBroker's counted index) against a target of one. Outcome 7: the
+four-chain sync is past the root's CPU figure (§1 sets it for the root
+alone, which meets it), and state is the largest share of what the stores
+write. Outcome 6 is the reason; outcome 7 is what it was measured to buy
+(below). Measured from the four-chain sync's trace (macOS,
+schema epoch 51), executions stored 27,355 state trie nodes averaging 173
+bytes: 4.7 MB of state, in stores that write about 1,080 MiB. Each node is
+its own one-entry Volume, so each one inserts a row into `cas_data`,
+`volume_metadata`, `volume_entries` and `retained_roots`, then into
+`counted_roots` when the counts move, about seven randomly keyed B-tree
+inserts in all, and as many deletes when it is released. The 1,080 MiB
+covers everything the Volume stores write, bodies and their bookkeeping
+included; state's own share was estimated at about 40% from the rows
+inserted, and measured after the change (below).
+
+**What the protocol fixes, and what it leaves to the node.**
+
+- Consensus hashes the trie, not its storage: `LatticeState` is four
+  compressed radix tries whose root CIDs a block commits (spec §3.4). Nothing
+  about how the node stores them is hashed.
+- Every state trie node is its own Volume, "the liveness unit is the
+  individual trie node" (cashew `VolumeRadixHeader`), and peers ask for one
+  by its root CID (`volumeRequest`) and check the bytes they get. That stays
+  true at the node's edge: every node the node holds is readable, servable
+  and verifiable by its CID, whatever the layout behind it.
+- "Put lifecycle policy in the node" and "do not invent cross-volume
+  ownership" (Lattice philosophy, principles 2 and 6). Counting references
+  across Volumes is the node inventing cross-volume ownership for itself.
+  Spec App. A.1 lists "CID counts" among the node's concerns, as a
+  description, not a requirement.
+- Execution reads only targeted paths, by CID, through a caller-supplied
+  `Fetcher`. It hands back the post-state's created nodes in memory, over
+  the pre-state it read. A node it cannot get leaves the block unavailable,
+  not invalid (spec §6.1).
+- Spec §9.3 (import): "targeted storage of verified local content and materialized
+  state", then "atomic durability of one immutable accepted-fact batch".
+
+**Requirements** (§4.9b's three, plus the edges).
+
+1. Current state: the act-on tip's state, read by every execution,
+   template and transaction check.
+2. Recent history: any state executed within the window readable without a
+   peer, so a reorganisation inside it needs nothing fetched (§4.19).
+3. Old content: bodies and their receipt sidecars, unchanged (§4.9a).
+4. Every held node readable and servable by CID: to execution, to peers
+   (older versions included), to the API and to state proofs.
+5. The three settings: `all` keeps every executed state, `recent` a
+   window, `none` a window of one.
+6. One atomic step: a start finds every step either whole or absent.
+
+**Options.**
+
+| Option | Who | Current state | Recent history | Reads by CID | Consensus risk | Change |
+|---|---|---|---|---|---|---|
+| Keep counts; trim them further | this node | nodes by CID, counted | per-height scopes | native | none | small; the component stays |
+| Flat state plus changesets; trie hashed from it | Erigon, Reth | key–value leaves | per-block changesets | needs the trie kept too | high: a second implementation of the commitment beside cashew's | the largest: Lattice's execution and hashing |
+| Path-keyed trie, reverse diffs, diff layers in memory | geth path scheme | one trie by path | 90,000 reverse diffs; 128 layers in memory | dropped (`GetNodeData` went in eth/67) | none | large, and it breaks rule 4 for older peers |
+| **Path-keyed trie, nodes it replaces kept by hash for the window** | geth's disk layer, with its reverse diffs kept as trie nodes | **one trie by path** | **the nodes the window replaced, by CID** | **one index** | **none** | **the node only; no library changes** |
+
+Flat state is out on principle: the trie is the commitment, cashew is the
+one implementation of it, and execution already reads just the paths it
+needs (the reason flat state pays off in Ethereum clients is reading leaves
+without walking the trie, which Lattice's targeted resolution already does
+over a store keyed by path). geth's path scheme as it stands is out on
+requirement 4: it can't answer a request by hash. The last row is geth's
+shape for current state (one trie, overwritten in place, nothing counted)
+with its history kept as the trie nodes a move replaced, by CID. That way
+a recent state is read directly, and so is any node an older peer asks for.
+
+**The design.** Three tables in `state.db`, written in each step's one
+transaction, with the step's facts:
+
+| Table | Key | Holds |
+|---|---|---|
+| `state_nodes` | (chain, path) | each node of the chain's act-on tip state, at its place; an index on (chain, CID) |
+| `state_recent` | (chain, CID) | each node a move took out of `state_nodes`, and each node of a state executed off the act-on chain, with a height; an index on (chain, height) |
+| `state_tips` | chain | the block, height and root the rows are: the "state reflects block X" marker |
+
+A node's *path* is its place in the state (closed #153, kept on branch
+`node/state-move`, `StatePaths`): the root at the empty path, each
+sub-trie at its name and a 0 byte, each trie node at its parent's path plus
+its edge's bytes. Keys are visible ASCII (spec §3.5; receipt keys hashed to 64 hex characters), one byte a character,
+and a key with any other character is refused, never placed wrong. CIDs are
+stored as their 32-byte digest (`CIDKey`'s rule), keys led by the chain so
+each chain's rows cluster (§4.9b's measured cause).
+
+*One operation: move.* `StatePaths.move(rows, to: root, reading:)` walks
+the target state from its root. A node whose CID is the one in the row at
+its place stays, with everything below it. Any other node is put at its
+place, and what the rows held below it, apart from its children's ranges,
+is cleared. Every row a move replaces or clears goes to `state_recent` with
+the height of the tip that replaced it, in the same statement pair (insert
+the old row by CID, then overwrite). What is written is what differs. One
+operation covers every case that today has its own mechanism:
+
+| Case | Today | With move |
+|---|---|---|
+| A step's blocks extend the tip | window scopes, state diffs in the facts, counts moved once per window | move to each executed state in turn (its nodes are in memory) |
+| A state executed off the act-on chain | its window scope | its loaded nodes go to `state_recent` |
+| A reorganisation within the window | counts moved by diffs, back and forward | move to the new tip; the fork's nodes are in `state_recent` |
+| Deeper than the window | counted state sync, staged, then committed | move, reading what is missing from peers |
+| Damage found | audit at start and maintenance, heal from peers | no audit, as Bitcoin keeps none of its chainstate: a node a read misses is read from peers; a store that lost its rows' marker or root moves from empty, filled from peers |
+| A start | counts' markers read, audited | the rows move to the act-on tip if their marker is elsewhere |
+| A chain no longer hosted | its store removed with its scopes | its rows deleted with its facts, in one transaction |
+
+*Reads by CID*, in order: the step's states in memory (`ProducedStates`),
+then `state_nodes` by CID, then `state_recent`, then the chain's Volume
+store (bodies, rules), then peers. A move takes a node out of
+`state_nodes` and puts it in `state_recent` in the same transaction, so
+every node of every state of the act-on chain within the window, and of
+every branch whose fork point is within it, is readable by CID throughout,
+whatever snapshot a reader holds. A node kept by hash is tagged with the
+height after the last state of the rows' chain that held it (a branch's
+own nodes with the height after their block's; what a jump past states the
+rows never held replaces, at least the tip's), and goes once that is a
+window below the tip. What a fill read is tagged apart, so no prune
+reaches it, until the move that reaches the tip tags it as the tip's. A peer's `volumeRequest` for a state node
+gets the one-entry Volume it expects, built from the row. State proofs, the
+explorer and receipt sidecars read the same way.
+
+*Retention* is one statement per chain per step: delete from
+`state_recent` what is more than a window below the tip. `all` never
+deletes (every state stays readable by CID, as the archive did, now one
+table per node in `state.db`, keyed by chain then CID). `none` is a window
+of one. The three settings become a window length. `none` changes meaning:
+it kept only what the tip's executions read and created, and now keeps the
+whole current state, since the rows are the current state; it is `recent`
+with a window of one. The scopes for state (window, counted, staging) go;
+the reads scope stays for what a stored block reads beside state (a child
+genesis's empty state, also answered without a store). Bodies,
+rules, constants, specs, pins and the mempool stay in the Volume stores,
+retained by scope as now. That's immutable content, and it stays content-addressed.
+
+*Crash.* State, its marker and the facts commit in one transaction, so a
+start finds the rows at a step the facts hold: the act-on tip's, or one
+behind it when a move was short of a node or a state-only move had not
+run, and the start moves them on. Nothing is replayed, and there's no
+ordering between stores for state. Rows are this node's own writes and are
+not hashed again when read, as the Volume stores' were not; a peer checks
+what it receives, and a fill checks what it reads. Content (bodies, sidecars)
+is still written first, to its chain's store (§4.7).
+
+**What it removes, and adds.**
+
+- Removed: `Counts` (240 lines), the counted half of
+  `NodeStorage+Retention.swift` (about 200 of 488), `NodeStore+StatePins.swift`'s
+  state diffs and counted changes (about 150 of 171), most of
+  `StateBackend` (233, leaving the window), `Retention.settleState`, the
+  state sync and heal in `NodeStorage+Peers.swift`, the counted repair
+  inputs to the loop, and the `state_diffs` table. Their tests go with
+  them (`StateWindowTests`, 1,263 lines, is rewritten against the
+  observable behaviour: what is readable, by CID, after which moves).
+- Added: `StatePaths` (about 170 lines, from the branch), the three tables
+  and their statements (about 150), the read step in `StoreReads`.
+- Net, as built: 317 fewer lines in `Sources` (773 added, 1,090 removed);
+  one layer for a change
+  to state storage (the store), none in the loop; §5's list of components
+  with no conventional equivalent shrinks to the core.
+- Unchanged: cashew, Lattice, VolumeBroker, Ivy, the wire, consensus bytes.
+  VolumeBroker keeps its counted index; the node stops using it, and the
+  library drops it in a later major version. Lattice still computes
+  `StateDiff` for each execution, and nothing in the node reads it. If it
+  shows up in the profile, Lattice can drop it (Lattice's `foundational-architecture.md`
+  calls it local lifecycle metadata, not committed in a block).
+
+**Expected cost** (to be measured, not claimed). Per changed node: one
+upsert keyed by (chain, path), one index entry by CID, and when it's
+replaced, one row and one height index entry in `state_recent`, later
+deleted. That's four B-tree changes clustered by chain, against about
+seven randomly keyed inserts and as many deletes now. The facts lose
+their state diffs. Reads by CID of state no longer pass VolumeBroker's
+complete-Volume gate.
+
+**Risks, each decided.**
+
+- *One file's log for all chains' state.* §4.9b measured per-chain stores
+  4–10% faster because checkpoints stopped contending. State moves back
+  into one file to gain the one atomic step. The cause §4.9b measured,
+  random keys shared across chains, is answered by keys led by the chain.
+  The bench decides. If `state.db`'s checkpoints come to dominate, the
+  conventional fallback is Bitcoin's: state in its own file with its own
+  marker, written after the facts, replayed from the marker. That's the
+  machinery this design avoids, so it would come through the design gate
+  only on a measured miss.
+- *Read connections.* `state.db` has one reader today, and execution on
+  every chain will read through it. VolumeBroker opens four per store.
+  `state.db` gets the same few readers if the profile shows waiting, and
+  not before.
+- *Rows of up to about 1.2 KB in a table with no rowid.* SQLite advises
+  against that above about a twentieth of a page. The average is 173
+  bytes. Stage 1 measures the table both ways.
+- *A deep move is one transaction on the one writer.* A reorganisation
+  below the window, or a store that lost its state, writes the tip's state
+  twice (by hash as the fill reads it, then into the rows) and the move's
+  transaction holds the writer while it runs, delaying every chain's next
+  step. A fresh node never does this: it builds its state by executing from
+  genesis. Accepted as rare; measured if it shows up.
+- *A node at two places* (equal bytes under two keys): each place has its
+  row, and the CID index isn't unique. A read takes either one.
+- *`StatePaths` was reviewed against cashew's transforms in #153*: an
+  untouched node keeps its path, and the oracle tests from that branch
+  stay.
+
+**Plan.** Each stage ships on its own and is measured on the four-chain
+bench.
+
+1. **Rows and move, unused.** Bring `StatePaths` from `node/state-move`
+   into `LatticeNodeStore`, the three tables (schema epoch 52), and
+   `move`. Tests: random chains of inserts, updates, deletes and
+   reorganisations applied by move. After each one, the rows equal the
+   state read whole, placed by an oracle in the test, and every node of
+   every state within the window reads back by CID. Measure each table's
+   write volume in isolation, both row layouts.
+2. **The cutover, one wipe.** Persist moves each chain's rows in the
+   step's transaction, prunes `state_recent`, and writes the marker.
+   `StoreReads` reads state from the rows. Serving builds one-entry
+   Volumes from them. A deep move and a heal read from peers through the
+   existing content source. Delete the counts, the state scopes, the state
+   diffs and their repair inputs in the same PR: two mechanisms side by
+   side would be the second write path §7 forbids. Gate before merging:
+   disk written down and CPU not up on the bench, a two-version run with
+   the previous release serving and fetching state both ways, and
+   `RetentionCrashTests` swept over the new writes.
+3. **What follows from it.** §4.9, §4.19 and the operator guide are
+   rewritten to the window-only setting; `docs/storage.md` is updated. The
+   leftover state code in `StateBackend` is folded into the store. If the
+   profile asks for it: Lattice stops computing `StateDiff`, and
+   VolumeBroker drops its counted index.
+
+**Result (schema epoch 52, measured on macOS).** Built as above, in one
+change rather than three: rows and move unused would have shipped dead
+code, and the counts had to go in the same change as the cutover. The
+four-chain sync, three runs each, the CPU sampler on, against main on the
+same machine and a chain recorded for each format (9,086 blocks both):
+
+| `state` | Build | Wall s | CPU s | SQLite written MiB | Peak RSS MiB | Kept MiB |
+|---|---|---|---|---|---|---|
+| `recent` | main (epoch 51) | 7.8–7.9 | 15.0–15.1 | ~1,080 | 157–159 | 83–86 |
+| `recent` | this (epoch 52) | 6.4 | 13.9–14.0 | 641–646 | 157–161 | 79–81 |
+| `all` | main (epoch 51) | 6.9–7.0 | 14.0–14.1 | 1,388–1,391 | 177–187 | 100–101 |
+| `all` | this (epoch 52) | 6.3–6.4 | 14.0 | 872–874 | 154–156 | 88–90 |
+
+Writes fall 40% on `recent` and 37% on `all`; wall time 18% and 8%; CPU
+7% on `recent` and is unchanged on `all`. Reads of state by CID are 5.1%
+of busy samples: every read by CID asks the state tables first, one
+indexed statement across the scope's chains, and reads of bodies miss
+there before their store answers. The query planner chose a scan of the
+chain's rows over the CID index until told (`INDEXED BY`).
+
+Not yet measured, and owed: the bench chain's state is small (26 nodes in
+the rows at its end, about 820 kept by hash), so a large state's write and
+read costs are not shown; pinned Linux; the eight-child bench; a run
+against the previous release in both directions (CI's mixed-version runs
+cover the wire); and the longest step a deep move holds the writer.
+
+**How others do it.** geth's disk layer is the same table of trie nodes by
+path, overwritten in place ([1.13](https://blog.ethereum.org/2023/09/12/geth-v1-13-0)).
+Its state history is reverse diffs of leaves, which a rollback applies.
+Here, history is the replaced trie nodes, so a recent state is read
+directly and no rollback is replayed. Bitcoin Core's chainstate is the
+current state with a best-block marker, and undo data per block is its
+history. Erigon and Reth keep per-block changesets and prune by height,
+which is what `state_recent`'s height index does.
+
 ### 4.10 Workers and scheduling
 
 **What.** `max(1, processors − 1)` workers; three queues served strictly in
@@ -1697,7 +1974,7 @@ blocks may anchor to. Those deserve dedicated adversarial scenarios.
 | Sync wire format | `ChainSyncWire.swift`, its adapter, one call site | one | one codec at the edge, as others; text JSON where others use binary | **easy** |
 | Identifiers | text CIDs in 32 files, the core included | all | others use fixed 32-byte hashes and convert at the edge | **hard but mechanical** |
 | Write order and persistence | the loop's persist effect, two store files and `VolumeStores` (a Volume store per hosted chain, routed by chain path) | two | Bitcoin's order; a store per chain, as a chain is hosted by those that opt in | **easy** |
-| State retention | `StateBackend` (the three settings, one type), the loop's `Retention` and `Counts`, the retention and state-pin store files (the mechanism), VolumeBroker's counted index | one for a setting's policy; three or more for the counted mechanism | the shape of triedb's or a `StateProvider`'s interface, over one mechanism; no established client counts references on disk | **medium** |
+| State storage and retention | `NodeStore+State.swift` and `StatePaths.swift` (the tables and the move), the loop's `Retention` (tips, fills), `StateBackend` (rules and reads by setting) | one | geth's path-keyed trie for current state; history as the nodes moves replaced, by hash (§4.9c) | **easy** |
 | The shell's loop | `NodeRuntime.swift` (546: start-up and boot), `NodeRuntime+Loop.swift` (inputs, hosting, views) and `NodeRuntime+Effects.swift` (receive, step, effects), each under 500 | one | receives input, steps the core, dispatches effects to the components below, takes results back; Bitcoin Core's `PeerManager` and validation-interface subscribers, geth's handler and fetchers | **easy** |
 | Read model | `ReadModel.swift` (167) | one | a chain-head subscriber that rebuilds views; owns no authoritative state | **easy** |
 | Maintenance | `Maintenance.swift` (286) | one | peer search and provider announcement, off the loop | **easy** |
@@ -1710,8 +1987,9 @@ Components with no conventional equivalent, and why they stay or go:
 
 1. **The deterministic core with a simulator.** Stays: it makes liveness
    testable, at about 7% of CPU.
-2. **Content-addressed state retained by counts on disk.** Goes when an
-   objective needs it; first made replaceable.
+2. ~~**Content-addressed state retained by counts on disk.**~~ Gone
+   (§4.9c, schema epoch 52): the act-on tip's state is stored by position
+   and the window's replaced nodes by hash, in `state.db` with the facts.
 
 ---
 
@@ -1840,6 +2118,11 @@ compatibility or correctness.
   210–330 before; 53% less written with eight children), CPU within 2–3% once reads name their chain, wall
   time 4–10% lower; it costs 6–9% more memory, each store's log while
   running, and about thirteen open files a chain (§2, §4.9b).
+- Replace the counted state with current state by position and recent
+  state by hash, in `state.db` with the facts (§4.9c): rows and move first,
+  unused; then the cutover with one wipe, the counts deleted in the same
+  change; then the docs and what the profile asks of Lattice and
+  VolumeBroker.
 
 *Exit:* a simpler storage model with measured benefits and a written recovery
 contract.
@@ -1894,6 +2177,9 @@ against an agreed target says otherwise.
    step's facts (§4.9b, its ordering recorded there as §7 asks); a chain
    the configuration does not host has its store, then its facts, let go
    of (#164).
+7. State by position for the act-on tip and by hash for the window's
+   replaced nodes, in `state.db`, moved in each step's transaction; the
+   counts, state scopes and state diffs go (§4.9c).
 
 ---
 

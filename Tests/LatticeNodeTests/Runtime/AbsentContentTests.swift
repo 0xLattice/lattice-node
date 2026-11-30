@@ -58,9 +58,9 @@ final class AbsentContentTests: XCTestCase {
         try? FileManager.default.removeItem(at: host.configuration.storagePath.appendingPathComponent("volumes"))
     }
 
-    /// A node whose Volume store was emptied starts on its facts, builds on
-    /// its tip with what a peer serves, keeps what it read in memory, and
-    /// goes on following the chain.
+    /// A node whose Volume stores were emptied (its state, in `state.db`,
+    /// stays) starts on its facts, builds on its tip, and goes on following
+    /// the chain.
     func testANodeWithAnEmptiedVolumeStoreMinesAndFollowsTheChain() async throws {
         let first = address()
         let second = address()
@@ -92,26 +92,14 @@ final class AbsentContentTests: XCTestCase {
         XCTAssertEqual(runtime.published.value?.actOnTip, tip, "the facts alone give the tip")
         let held = await storage.volume(tip)
         XCTAssertNil(held, "nothing of the tip's body is held")
-        // State is a cache: a read of state the store lacks reads it from
-        // the producer once it is reached.
         let produced = await producerRuntime.reads.account(owner: first, blockCID: tip)
-        try await eventually("a state read is answered from a peer") {
+        try await eventually("a state read is answered") {
             await runtime.reads.account(owner: first, blockCID: tip)?.balance == produced?.balance
         }
 
-        // Its tip's spec and state come from the producer once it is reached.
-        // What the template read is remembered, not written to the store: a
-        // peer decides what it sends with a Volume, and the store's Volumes
-        // are only the ones this node derives when it stores a block.
         try await eventually("the joiner builds a template on its tip") {
             (try? await runtime.miningTemplate(self.paying(second))) != nil
         }
-        let tipBytes = await storage.blockNodeBytes(tip)
-        let state = try XCTUnwrap(tipBytes.flatMap(Block.init(data:))).postState.rawCID
-        let unstored = await storage.volume(state)
-        XCTAssertNil(unstored, "a template's reads are not written to the store")
-        let remembered = await storage.readCache.isEmpty
-        XCTAssertFalse(remembered)
 
         // The producer goes: the block mined on that template needs nothing more from it.
         await producerRuntime.stop()

@@ -61,7 +61,7 @@ extension NodeRuntime {
                 if ready.isEmpty { maintenance.sessionsClosed() }
                 if ready.count > oldValue.values.filter(\.ready).count {
                     startNetworkMaintenance()
-                    for path in counts.retryWaiting() { retention.resettle(path) }
+                    retention.retryFills(core.levels)
                 }
             }
         }
@@ -79,9 +79,7 @@ extension NodeRuntime {
 
         // The components each effect and result is dispatched to. Each owns
         // its own state; what one needs of another the loop reads and passes
-        // in. One exception: Retention's settles (`start`, `maintain`,
-        // `settleState`) take Counts in, inout, because a level's state goes
-        // only once its counts have moved.
+        // in.
 
         /// The worker pool and its queues.
         var jobs: JobPool
@@ -89,8 +87,6 @@ extension NodeRuntime {
         var bodyFetches: BodyFetches
         /// The loop's side of retention: bodies, reads and state.
         var retention: Retention
-        /// The counts of each chain's current state, and their repairs.
-        var counts: Counts
         /// The read views and template digests published for RPC.
         var readModel: ReadModel
         /// Peer search, provider announcements and each chain's current
@@ -150,10 +146,9 @@ extension NodeRuntime {
             self.bodyFetches = BodyFetches(storage: storage, remote: remote, inputs: inputs)
             let state = storage.stateBackend
             self.retention = Retention(
-                storage: storage, state: state,
+                storage: storage, state: state, remote: remote, inputs: inputs,
                 configured: Set([configuration.chainPath] + configuration.hostedChildren)
             )
-            self.counts = Counts(state: state, remote: remote, inputs: inputs)
             self.readModel = ReadModel(inputs: inputs, templateDigest: templateDigest)
             self.transactionFetches = TransactionFetches(ivy: ivy, inputs: inputs)
             self.maintenance = Maintenance(ivy: ivy, inputs: inputs, capabilities: remote.peerCapabilities, peerMemory: peerMemory)
@@ -257,7 +252,8 @@ extension NodeRuntime {
             case .maintenance:
                 await maintenance.readPins(from: storage, configuration: configuration)
                 startNetworkMaintenance()
-                await retention.maintain(core.levels, counts: &counts)
+                retention.retryFills(core.levels)
+                await retention.settleState(core.levels)
                 return true
             case .currentPeers(let current):
                 maintenance.counted(current)
@@ -268,11 +264,9 @@ extension NodeRuntime {
                 readModel.reprojected(path)
                 refreshView(path)
                 return true
-            case .counted(let path, let id, let repair):
-                if counts.repaired(path, repair: id, repair) {
-                    retention.resettle(path)
-                    await retention.settleState(core.levels, counts: &counts)
-                }
+            case .stateFilled(let path, let ok):
+                retention.filled(path, ok: ok)
+                await retention.settleState(core.levels)
                 return true
             case .read(let read):
                 read(core.levels)
@@ -315,10 +309,7 @@ extension NodeRuntime {
             retention.configure(listed.union([core.rootPath]))
             for path in core.ordered where path != core.rootPath && !listed.contains(path) {
                 guard await step(.unhost(path)) else { throw NodeRuntimeError.stopped }
-                // The count repair first: none writes after the chain's
-                // data is let go of.
-                await counts.unhost(path)
-                retention.unhost(path)
+                await retention.unhost(path)
             }
             var failure: (any Error)?
             for path in next.hostedChildren where core.levels[path] == nil {

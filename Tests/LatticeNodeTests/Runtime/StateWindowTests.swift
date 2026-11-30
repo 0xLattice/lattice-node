@@ -215,9 +215,9 @@ final class StateWindowTests: XCTestCase {
     }
 
     /// State is a cache: a node of the tip's state this store lost (the
-    /// account tree's root, which every account read goes through, with the
-    /// counts that kept it) is read from a peer when a submitted
-    /// transaction's preflight needs it, and the transaction is pooled.
+    /// account tree's root, which every account read goes through) is read
+    /// from a peer when a submitted transaction's preflight needs it, and
+    /// the transaction is pooled.
     func testAPreflightReadsWhatTheStoreLostFromAPeer() async throws {
         let payer: Key = CryptoUtils.generateKeyPair()
         let paid = MiningTemplateRequest(recipients: [MiningRecipient(chainPath: ["Nexus"], address: address(payer))])
@@ -235,14 +235,8 @@ final class StateWindowTests: XCTestCase {
             let state = try await LatticeStateHeader(rawCID: try XCTUnwrap(fact?.postStateCID))
                 .resolve(fetcher: storage.localFetcher(.anyChain))
             let accounts = try XCTUnwrap(state.node).accountState.rawCID
-            for scope in try await storage.broker.retainedScopes(prefix: storage.scopes.chain) {
-                guard try await storage.broker.retainedRoots(scope: scope).contains(accounts) else { continue }
-                _ = try await storage.broker.releaseRetainedRoots(scope: scope, roots: [accounts])
-            }
-            try await storage.broker.dropCountedScope(scope: storage.scopes.counted(at: ["Nexus"]))
-            try await storage.stores.sweep()
-            let held = await storage.broker.hasVolume(root: accounts)
-            XCTAssertFalse(held, "the store lost the account tree's root")
+            try lose(storage, accounts)
+            XCTAssertFalse(held(storage, accounts), "the store lost the account tree's root")
         }
         node = try host(keyByte: 0xc9, peers: [producer.endpoint], storageDirectory: node.configuration.storagePath, state: .recent)
         let (runtime, _) = try await start(node)
@@ -256,134 +250,54 @@ final class StateWindowTests: XCTestCase {
     }
 
 
-    /// The heights a chain's state window scopes name, in order.
-    private func windowHeights(_ storage: NodeStorage, at path: [String] = ["Nexus"]) async throws -> [UInt64] {
-        let prefix = storage.scopes.windowPrefix(at: path)
-        // A chain not hosted has no store of its own: the root's is read,
-        // which holds none of its windows.
-        let broker = storage.stores.opened(at: path) ?? storage.stores.root
-        return try await broker.retainedScopes(prefix: prefix).compactMap { UInt64($0.dropFirst(prefix.count)) }.sorted()
+    /// Whether the chain's state is `tip`'s, read whole from this node
+    /// alone, with nothing kept for older states more than `window` blocks
+    /// below it.
+    private func settled(
+        _ storage: NodeStorage, at tip: String, path: [String] = ["Nexus"], window: UInt64 = .max
+    ) async throws -> Bool {
+        try await storage.statesHeld(at: path, window: window)?.tip == tip
     }
 
-    /// A miner on `recent` with a window of 3 keeps what the executions of
-    /// its last 3 blocks stored, each under its height, and lets go of the
-    /// rest as its tip moves.
-    func testRecentKeepsWhatTheLastWindowOfBlocksStored() async throws {
+    /// Whether this node holds the state node `cid` of the chain at `path`.
+    private func held(_ storage: NodeStorage, _ cid: String, at path: [String] = ["Nexus"]) -> Bool {
+        storage.store.stateNode(cid, chains: [path]) != nil
+    }
+
+    /// The state node `cid` is lost from this store, as a damaged disk
+    /// loses it.
+    private func lose(_ storage: NodeStorage, _ cid: String) throws {
+        let key: NodeSQLiteValue = standardCIDDigest(cid).map { .blob(Data($0)) } ?? .text(cid)
+        for table in ["state_nodes", "state_recent"] {
+            try storage.store.reads.execute("DELETE FROM \(table) WHERE cid = ?1", params: [key])
+        }
+    }
+
+    /// A miner on `recent` with a window of 3 whose blocks pay it keeps the
+    /// states of its last 3 blocks, its tip's counted, so a reorganisation
+    /// within them is undone from this store alone, and lets go of older
+    /// ones as its tip moves. The facts stay.
+    func testRecentKeepsTheStatesOfTheLastWindowOfBlocks() async throws {
+        let miner: Key = CryptoUtils.generateKeyPair()
+        let paid = MiningTemplateRequest(recipients: [MiningRecipient(chainPath: ["Nexus"], address: address(miner))])
         let node = try host(keyByte: 0xd0, state: .recent, stateWindow: 3)
         let (runtime, storage) = try await start(node)
-        for _ in 0..<8 { _ = try await runtime.mineBlock() }
-        let height = try XCTUnwrap(runtime.published.value?.actOnHeight)
-        XCTAssertEqual(height, 8)
-        try await eventually("the window is the last 3 blocks", passes: runtime) {
-            try await self.windowHeights(storage) == [6, 7, 8]
-        }
+        var blocks: [String] = []
+        for _ in 0..<8 { blocks.append(try BlockHeader(node: try await runtime.mineBlock(paid)).rawCID) }
+        XCTAssertEqual(runtime.published.value?.actOnHeight, 8)
+        try await eventually("the state is the tip's", passes: runtime) { try await self.settled(storage, at: blocks[7], window: 3) }
         await runtime.stop()
-        // The undo data goes with the window: the facts stay.
-        let kept = try await storage.store.database.rows(
-            from: "state_diffs", "SELECT height FROM state_diffs ORDER BY height"
-        ).map { try $0.int("height") }
-        XCTAssertEqual(kept, [6, 7, 8])
+        for (offset, block) in blocks.enumerated() {
+            let state = try await stateNodes(of: block, in: storage)
+            // blocks[offset] is at height offset + 1.
+            if offset + 1 >= 6 {
+                XCTAssertNotNil(state, "the state of height \(offset + 1) is held")
+            } else {
+                XCTAssertNil(state, "the state of height \(offset + 1) went")
+            }
+        }
         let facts = try await storage.store.storedFacts(at: ["Nexus"]).facts
         XCTAssertEqual(facts.filter { if case .block = $0 { true } else { false } }.count, 9)
-    }
-
-    /// Between maintenance passes the counts and windows move once the tip
-    /// is a window above where they last moved, not at every block: a
-    /// commit of each per window, with at most two windows of executions
-    /// held meanwhile. A pass moves them to the tip.
-    func testTheStateMovesAWindowOfBlocksAtATime() async throws {
-        let node = try host(keyByte: 0xb7, state: .recent, stateWindow: 3, peerSearchInterval: 600)
-        let (runtime, storage) = try await start(node)
-        let genesis = try XCTUnwrap(runtime.published.value?.actOnTip)
-        try await eventually("the counts reach genesis") { try await self.settled(storage, at: genesis) }
-        var blocks: [String] = []
-        func mine() async throws {
-            blocks.append(try BlockHeader(node: try await runtime.mineBlock()).rawCID)
-        }
-        for _ in 0..<2 { try await mine() }
-        // The step that stored 2's state also settled: it held them at genesis.
-        try await eventually("2's state is stored") { try await self.windowHeights(storage).last == 2 }
-        var settledAt = try await counted(storage).marker?.tip
-        XCTAssertEqual(settledAt?.cid, genesis, "the tip is 2, less than a window above genesis")
-        try await mine()
-        try await eventually("the counts reach 3, a window above genesis") { try await self.settled(storage, at: blocks[2]) }
-        for _ in 0..<2 { try await mine() }
-        try await eventually("5's state is stored") { try await self.windowHeights(storage).last == 5 }
-        settledAt = try await counted(storage).marker?.tip
-        XCTAssertEqual(settledAt?.cid, blocks[2], "the tip is 5, less than a window above 3")
-        let held = try await windowHeights(storage)
-        XCTAssertEqual(held, [1, 2, 3, 4, 5], "at most two windows")
-        runtime.inputs.yield(.maintenance)
-        try await eventually("a maintenance pass moves the counts to 5") { try await self.settled(storage, at: blocks[4]) }
-        try await eventually("and the windows below 3 go") { try await self.windowHeights(storage) == [3, 4, 5] }
-        await runtime.stop()
-        try await assertCountsHold(storage)
-    }
-
-    /// Every node of the state of `block` with the places it holds in it,
-    /// read from this store alone, walked apart from the node's own walk.
-    private func places(of block: String, in storage: NodeStorage, at path: [String] = ["Nexus"]) async throws -> [String: Int] {
-        let fact = try await storage.store.blockFact(block, at: path)
-        let state = try await LatticeStateHeader(rawCID: try XCTUnwrap(fact?.postStateCID))
-            .resolveRecursive(fetcher: storage.localFetcher(.anyChain))
-        var places: [String: Int] = [:]
-        func count(_ header: any Header) {
-            places[header.rawCID, default: 0] += 1
-            guard let node = header.node else { return }
-            for property in node.properties() {
-                if let child = node.get(property: property) { count(child) }
-            }
-        }
-        count(state)
-        return places
-    }
-
-    /// The chain's counts and their marker.
-    private func counted(_ storage: NodeStorage, at path: [String] = ["Nexus"]) async throws -> (marker: CountedMarker?, counts: [String: Int]) {
-        let state = try await storage.broker(at: path).countedState(scope: storage.scopes.counted(at: path))
-        return (state.marker.flatMap(CountedMarker.init), state.counts)
-    }
-
-    /// The oracle: the counts, and what they should be: the places of the
-    /// tip's state, walked fresh from this store (so every node of it is
-    /// held), plus the places each block above the cursor replaced, on the
-    /// tip's chain. Throws when a node or fact is missing or the cursor is
-    /// not on the tip's chain.
-    fileprivate func oracle(
-        _ storage: NodeStorage, at path: [String] = ["Nexus"]
-    ) async throws -> (marker: CountedMarker, counts: [String: Int], expected: [String: Int]) {
-        let (marker, counts) = try await counted(storage, at: path)
-        let at = try XCTUnwrap(marker, "the counts have a marker")
-        var expected = try await places(of: at.tip.cid, in: storage, at: path)
-        var block = at.tip.cid
-        while true {
-            let fact = try await storage.store.blockFact(block, at: path)
-            let held = try XCTUnwrap(fact)
-            if held.blockHeight <= at.cursor.height {
-                guard block == at.cursor.cid else { throw TestWaitError.timedOut("the cursor is not on the tip's chain") }
-                break
-            }
-            let diff = try await storage.store.stateDiff(block, at: path)
-            for (cid, count) in NodeStore.net(try XCTUnwrap(diff, "the window keeps \(block)'s diff")).replaced {
-                expected[cid, default: 0] += count
-            }
-            block = try XCTUnwrap(held.parentBlockHash)
-        }
-        return (at, counts, expected)
-    }
-
-    fileprivate func assertCountsHold(
-        _ storage: NodeStorage, at path: [String] = ["Nexus"], _ message: String = "",
-        file: StaticString = #filePath, line: UInt = #line
-    ) async throws {
-        let (at, counts, expected) = try await oracle(storage, at: path)
-        XCTAssertEqual(counts, expected, "counts at \(at.text) \(message)", file: file, line: line)
-    }
-
-    /// Whether the counts are moved to `tip` and their cursor is a window
-    /// below it, or above that.
-    private func settled(_ storage: NodeStorage, at tip: String, path: [String] = ["Nexus"]) async throws -> Bool {
-        try await counted(storage, at: path).marker?.tip.cid == tip
     }
 
     /// A producer keeping all state whose first block pays `payer` and
@@ -419,13 +333,11 @@ final class StateWindowTests: XCTestCase {
         do {
             let (runtime, storage) = try await start(node)
             try await eventually("the node executes the producer's blocks") { runtime.published.value?.actOnTip == tip }
-            try await eventually("the window is the last 2 blocks", passes: runtime) { try await self.windowHeights(storage) == [8, 9] }
-            try await eventually("the counts reach the tip", passes: runtime) { try await self.settled(storage, at: tip) }
+            try await eventually("the state is the tip's", passes: runtime) { try await self.settled(storage, at: tip, window: 2) }
             await runtime.stop()
             try await storage.stores.sweep()
-            try await assertCountsHold(storage)
-            let cursor = try await counted(storage).marker?.cursor.height
-            XCTAssertEqual(cursor, 7, "the cursor is a window below the tip")
+            let whole = try await stateNodes(of: tip, in: storage)
+            XCTAssertNotNil(whole, "the tip's whole state is held")
         }
         await producerRuntime.stop()
         let alone = try host(keyByte: 0xd2, storageDirectory: node.configuration.storagePath, state: .recent, stateWindow: 2)
@@ -441,32 +353,29 @@ final class StateWindowTests: XCTestCase {
         await runtime.stop()
     }
 
-    /// What a block replaced goes once the tip is a window above it: on a
-    /// miner on `recent` with a window of 2 whose blocks pay it, the
+    /// What a block replaced goes once its state leaves the window: on a
+    /// miner on `recent` with a window of 3 whose blocks pay it, the
     /// account tree block 2 produced, which block 3 replaced and the tip's
-    /// state does not hold, is held while the tip is 4 and gone at 5,
-    /// while the tip's whole state stays.
+    /// state does not hold, is held while the tip is 4 (the window is 2 to
+    /// 4) and gone at 5, while the tip's whole state stays.
     func testRecentLetsGoOfWhatABlockReplacedAWindowLater() async throws {
         let miner: Key = CryptoUtils.generateKeyPair()
         let paid = MiningTemplateRequest(recipients: [MiningRecipient(chainPath: ["Nexus"], address: address(miner))])
-        let node = try host(keyByte: 0xdc, state: .recent, stateWindow: 2)
+        let node = try host(keyByte: 0xdc, state: .recent, stateWindow: 3)
         let (runtime, storage) = try await start(node)
         var blocks: [String] = []
         for _ in 0..<4 { blocks.append(try BlockHeader(node: try await runtime.mineBlock(paid)).rawCID) }
         let fact = try await storage.store.blockFact(blocks[1], at: ["Nexus"])
         let state = try await LatticeStateHeader(rawCID: try XCTUnwrap(fact?.postStateCID)).resolve(fetcher: storage.localFetcher(.anyChain))
         let replaced = try XCTUnwrap(state.node).accountState.rawCID
-        let tipState = try await places(of: blocks[3], in: storage)
-        XCTAssertNil(tipState[replaced], "the tip's state does not hold block 2's account tree")
-        try await eventually("the counts reach 4", passes: runtime) { try await self.settled(storage, at: blocks[3]) }
-        var held = await storage.broker.hasVolume(root: replaced)
-        XCTAssertTrue(held, "the tip is 4: block 3 is in the window, and what it replaced is held")
+        let tipState = try await stateNodes(of: blocks[3], in: storage)
+        XCTAssertNil(tipState?[replaced], "the tip's state does not hold block 2's account tree")
+        try await eventually("the state is 4's", passes: runtime) { try await self.settled(storage, at: blocks[3]) }
+        XCTAssertTrue(held(storage, replaced), "the tip is 4: block 2's state is in the window, and held")
         let tip = try BlockHeader(node: try await runtime.mineBlock(paid)).rawCID
-        try await eventually("the counts reach 5", passes: runtime) { try await self.settled(storage, at: tip) }
-        held = await storage.broker.hasVolume(root: replaced)
-        XCTAssertFalse(held, "the tip is 5: what block 3 replaced went")
+        try await eventually("the state is 5's", passes: runtime) { try await self.settled(storage, at: tip) }
+        XCTAssertFalse(held(storage, replaced), "the tip is 5: block 2's state left the window, and went")
         await runtime.stop()
-        try await assertCountsHold(storage)
     }
 
     /// A node that sits in two places of the state stays until both are
@@ -489,7 +398,7 @@ final class StateWindowTests: XCTestCase {
                 nonce += 1
             }
             let tip = try BlockHeader(node: try await runtime.mineBlock(paid)).rawCID
-            try await eventually("the counts reach the tip", passes: runtime) { try await self.settled(storage, at: tip) }
+            try await eventually("the state is the tip's", passes: runtime) { try await self.settled(storage, at: tip) }
             return tip
         }
         try await mine()
@@ -498,94 +407,54 @@ final class StateWindowTests: XCTestCase {
             Action(key: "bx", oldValue: nil, newValue: "v"), Action(key: "by", oldValue: nil, newValue: "w"),
         ])
         let leaf = try VolumeRadixHeaderImpl<String>(node: VolumeRadixNodeImpl<String>(prefix: "x", value: "v", children: [:])).rawCID
-        let places = try await places(of: written, in: storage)[leaf]
+        let places = try await stateNodes(of: written, in: storage)?[leaf]
         XCTAssertEqual(places, 2, "the leaf sits in two places of block 2's state")
         try await mine([Action(key: "ax", oldValue: "v", newValue: "v2")])
         try await mine()
         try await mine()
-        var count = try await counted(storage).counts[leaf]
-        XCTAssertEqual(count, 1, "in one place still, the leaf is counted once")
+        XCTAssertTrue(held(storage, leaf), "in one place still, the leaf is held a window later")
         try await mine([Action(key: "bx", oldValue: "v", newValue: "v2")])
         try await mine()
         try await mine()
-        count = try await counted(storage).counts[leaf]
-        XCTAssertNil(count, "in no place, the leaf is not counted")
-        let held = await storage.broker.hasVolume(root: leaf)
-        XCTAssertFalse(held, "in no place, the leaf went")
+        XCTAssertFalse(held(storage, leaf), "in no place, the leaf went a window later")
         await runtime.stop()
-        try await assertCountsHold(storage)
     }
 
-    /// A store that lacks part of the current state, as one an earlier
-    /// version kept only a window of (no counts, swept), syncs it from a
-    /// peer at its next start, and keeps it. The sync that ran before the
-    /// peer connected runs again once it does, not a maintenance pass (10
-    /// minutes here) later.
-    func testRecentFillsTheCurrentStateItLacksFromAPeer() async throws {
+    /// A store that lost its chain's state, as a damaged disk loses it,
+    /// fills it from a peer at its next start: its facts say where its tip
+    /// is, the move there lacks every node, and what it reads is checked
+    /// and kept, so the state is the tip's and the node answers a read of
+    /// an account no recent block touched with no peer left.
+    func testAStoreThatLostItsStateFillsItFromAPeer() async throws {
         let payer: Key = CryptoUtils.generateKeyPair()
         let (producer, producerRuntime, tip) = try await produceAnAccountPaidOnce(keyByte: 0xda, payer: payer)
+        let produced = await producerRuntime.reads.account(owner: address(payer), blockCID: tip)?.balance
+        let paid = try XCTUnwrap(produced)
         let node = try host(keyByte: 0xdb, peers: [producer.endpoint], state: .recent, stateWindow: 2)
         do {
             let (runtime, storage) = try await start(node)
-            try await eventually("the node executes the producer's blocks") { runtime.published.value?.actOnTip == tip }
-            try await eventually("the counts reach the tip", passes: runtime) { try await self.settled(storage, at: tip) }
+            try await eventually("the state is the tip's", passes: runtime) { try await self.settled(storage, at: tip) }
             await runtime.stop()
-            try await storage.broker.dropCountedScope(scope: storage.scopes.counted(at: ["Nexus"]))
-            try await storage.stores.sweep()
+            for table in ["state_nodes", "state_recent", "state_tips"] {
+                try storage.store.reads.execute("DELETE FROM \(table)")
+            }
             let whole = try await stateNodes(of: tip, in: storage)
-            XCTAssertNil(whole, "the store lacks the payer's account, which no block of the window touched")
+            XCTAssertNil(whole, "the store lost the state")
         }
         do {
             let (runtime, storage) = try await start(node)
-            try await eventually("the state sync completes and the counts reach the tip") {
-                try await self.settled(storage, at: tip)
+            try await eventually("the state is filled from the peer and is the tip's", passes: runtime) {
+                try await self.settled(storage, at: tip, window: 2)
             }
             await runtime.stop()
-            try await storage.stores.sweep()
-            try await assertCountsHold(storage, "after a state sync read from a peer")
-            let staged = try await storage.broker.retainedRoots(scope: storage.scopes.staging(at: ["Nexus"]))
-            XCTAssertEqual(staged, [], "what the sync read is let go of from staging once counted")
         }
         await producerRuntime.stop()
-    }
-
-    /// Counts left at block 7 of a chain whose every block pays, with what
-    /// blocks 8 and 9 created lost (their windows released, swept): the
-    /// move to the tip finds it missing, heals it from a peer (again once
-    /// the peer connects, if it was not yet), and moves.
-    func testRecentHealsWhatAMoveFindsMissing() async throws {
-        let (producer, producerRuntime, blocks) = try await produce(0xf4, paying: CryptoUtils.generateKeyPair(), 9)
-        let tip = try XCTUnwrap(blocks.last)
-        let node = try host(keyByte: 0xf5, peers: [producer.endpoint], state: .recent, stateWindow: 2)
-        do {
-            let (runtime, storage) = try await start(node)
-            try await eventually("the node executes the producer's blocks") { runtime.published.value?.actOnTip == tip }
-            try await eventually("the counts reach the tip", passes: runtime) { try await self.settled(storage, at: tip) }
-            await runtime.stop()
-            // The counts of block 7's state alone, as if the moves to 8
-            // and 9 had not happened, and what 8 and 9 stored let go of.
-            let (marker, counts) = try await counted(storage)
-            let cursor = try XCTUnwrap(marker?.cursor)
-            var deltas = try await places(of: cursor.cid, in: storage)
-            for (root, count) in counts { deltas[root, default: 0] -= count }
-            try await storage.broker.adjustCountedRoots(
-                scope: storage.scopes.counted(at: ["Nexus"]), deltas: deltas.filter { $0.value != 0 },
-                marker: CountedMarker(cursor: cursor, tip: cursor).text, expectedMarker: marker?.text
-            )
-            for scope in try await storage.broker.retainedScopes(prefix: storage.scopes.windowPrefix(at: ["Nexus"])) {
-                try await storage.release(scope: scope, in: storage.broker)
-            }
-            try await storage.stores.sweep()
-            let whole = try await stateNodes(of: tip, in: storage)
-            XCTAssertNil(whole, "the store lacks what blocks 8 and 9 created")
-        }
-        let (runtime, storage) = try await start(node)
-        try await eventually("the counts heal and reach the tip", passes: runtime) { try await self.settled(storage, at: tip) }
+        let alone = try host(keyByte: 0xdb, storageDirectory: node.configuration.storagePath, state: .recent, stateWindow: 2)
+        let (runtime, _) = try await start(alone)
+        try await eventually("the node is at the tip") { runtime.published.value?.actOnTip == tip }
+        let read = await runtime.reads.account(owner: address(payer), blockCID: tip)?.balance
+        XCTAssertEqual(read, paid, "the account is read from this store")
         await runtime.stop()
-        try await assertCountsHold(storage, "after a heal")
-        let cursor = try await counted(storage).marker?.cursor.height
-        XCTAssertEqual(cursor, 7, "a heal is no state sync: the cursor stays")
-        await producerRuntime.stop()
     }
 
     /// Two producers' chains from genesis, a shorter and a longer: each
@@ -601,9 +470,9 @@ final class StateWindowTests: XCTestCase {
 
     /// A reorg deeper than the window: a node on `recent` with a window of
     /// 2 that followed one producer's 4 blocks moves to another's 7 from
-    /// genesis. The cursor's block is no longer on its chain, so a state
-    /// sync replaces the counts: it ends holding that chain's whole current
-    /// state, and none of the state the old counts described.
+    /// genesis. The fork is below what it kept, so what it lacks of the new
+    /// tip's state is read from the peer: it ends holding that chain's whole
+    /// current state, and, a window later, none of the shorter chain's.
     func testAReorgDeeperThanTheWindowResyncs() async throws {
         let (first, second): (Key, Key) = (CryptoUtils.generateKeyPair(), CryptoUtils.generateKeyPair())
         let (shorter, shorterRuntime, abandoned) = try await produce(0xde, paying: first, 4)
@@ -614,7 +483,7 @@ final class StateWindowTests: XCTestCase {
         do {
             let (runtime, storage) = try await start(node)
             try await eventually("the node follows the shorter chain") { runtime.published.value?.actOnTip == abandoned[3] }
-            try await eventually("the counts reach its tip", passes: runtime) { try await self.settled(storage, at: abandoned[3]) }
+            try await eventually("the state is its tip's", passes: runtime) { try await self.settled(storage, at: abandoned[3]) }
             await runtime.stop()
             let fact = try await storage.store.blockFact(abandoned[3], at: ["Nexus"])
             let state = try await LatticeStateHeader(rawCID: try XCTUnwrap(fact?.postStateCID)).resolve(fetcher: storage.localFetcher(.anyChain))
@@ -627,78 +496,37 @@ final class StateWindowTests: XCTestCase {
         )
         let (runtime, storage) = try await start(node)
         try await eventually("the node moves to the longer chain") { runtime.published.value?.actOnTip == adopted[6] }
-        try await eventually("the counts reach its tip", passes: runtime) { try await self.settled(storage, at: adopted[6]) }
+        try await eventually("the state is its tip's", passes: runtime) {
+            try await self.settled(storage, at: adopted[6], window: 2)
+        }
         await runtime.stop()
         await longerRuntime.stop()
-        try await storage.stores.sweep()
-        try await assertCountsHold(storage, "after a reorg deeper than the window")
-        let held = await storage.broker.hasVolume(root: counted)
-        XCTAssertFalse(held, "the shorter chain's state the old counts described went")
+        XCTAssertFalse(held(storage, counted), "the shorter chain's state went")
     }
 
-    /// A reorg within the window is undone, not resynced: a node on
-    /// `recent` follows a producer to 3, mines 4' and 5' alone with a
-    /// window of 2 (its cursor reaches 3), then meets the producer's longer
-    /// chain to 9 with a window of 50. Its counts move down to 3 and up the
-    /// other chain, the cursor staying at 3; a state sync would have put it
-    /// 6 below the tip the node then had, which is below 3 until the node
-    /// is at 9.
+    /// A reorg within the window is undone from this store alone: a node
+    /// on `recent` follows a producer to 3, mines 4' and 5' alone, then
+    /// meets the producer's longer chain to 9. Its state is 9's, and the
+    /// abandoned branch's states, within the window, are still read whole
+    /// from this node, as is the fork point's.
     func testAReorgWithinTheWindowIsUndone() async throws {
-        let forked = try await forkedStore(keyBytes: (0xe1, 0xe2), aloneWindow: 2, window: 50)
-        try await assertCountsHold(forked.storage, "after the reorg")
-        let marker = try await counted(forked.storage).marker
-        XCTAssertEqual(marker?.tip.cid, forked.main.last)
-        XCTAssertEqual(marker?.cursor.cid, forked.main[3], "the cursor stays at the fork point")
-    }
-
-    /// A node that kept all state moves to `recent`: no block it executed
-    /// kept a diff, so a state sync a few below the tip could not move on to
-    /// it. It syncs at the tip itself, which needs none, and the counts
-    /// reach the tip with no new block.
-    func testANodeMovingToRecentSyncsAtItsTip() async throws {
-        let (producer, producerRuntime, blocks) = try await produce(0xa1, paying: CryptoUtils.generateKeyPair(), 5)
-        var node = try host(keyByte: 0xa2, peers: [producer.endpoint])
-        do {
-            let (runtime, _) = try await start(node)
-            try await eventually("the node follows the producer") { runtime.published.value?.actOnTip == blocks[4] }
-            await runtime.stop()
+        let forked = try await forkedStore(keyBytes: (0xe1, 0xe2), window: 50)
+        let at = try await forked.storage.statesHeld(at: ["Nexus"], window: 50)?.tip
+        XCTAssertEqual(at, forked.main.last)
+        for block in [forked.main[3], forked.fork[0], forked.fork[1]] + forked.main[4...] {
+            let state = try await stateNodes(of: block, in: forked.storage)
+            XCTAssertNotNil(state, "a state within the window is held")
         }
-        await producerRuntime.stop()
-        node = try host(keyByte: 0xa2, storageDirectory: node.configuration.storagePath, state: .recent, stateWindow: 4)
-        let (runtime, storage) = try await start(node)
-        try await eventually("the counts reach the tip") { try await self.settled(storage, at: blocks[4]) }
-        await runtime.stop()
-        let marker = try await counted(storage).marker
-        XCTAssertEqual(marker?.cursor.cid, blocks[4], "synced at the tip")
-        try await assertCountsHold(storage, "after moving to recent")
-    }
-
-    /// A fork whose diffs the window let go of becomes the act-on tip again
-    /// with no new block (inherited weight, late work): the counts cannot
-    /// move to it, and a state sync a few below it could not either. It
-    /// syncs at the fork's tip itself.
-    func testAForkWhoseDiffsWentSyncsAtItsTip() async throws {
-        let forked = try await forkedStore(keyBytes: (0xa3, 0xa4), window: 50)
-        let counts = CountsDriver(test: self, storage: forked.storage, remote: forked.remote)
-        try await counts.settle(forked.main[9], 2)
-        // What letGoOfState drops at 9 with a window of 2.
-        try await forked.storage.store.dropStateDiffs(at: ["Nexus"], below: 8)
-        let outcome = try await counts.settle(forked.fork[1], 2)
-        guard case .resync = outcome else { return XCTFail("the counts cannot move to the fork: \(outcome)") }
-        try await counts.resync(forked.fork[1], 2)
-        let cursor = try await counts.cursor()
-        XCTAssertEqual(cursor, forked.fork[1], "synced at the fork's tip")
     }
 
     /// One store holding two forks' executed blocks, every node of them
     /// kept by a window wider than both: a producer's chain `main` (genesis,
     /// then 9 blocks) and `fork` (4' and 5', from main's 3), which the node
-    /// mined alone (with a window of `aloneWindow`) before meeting the
-    /// producer's longer chain again (with `window`). Both write keys and
-    /// pay. The runtimes are stopped; `remote` reads only this store then.
+    /// mined alone before meeting the producer's longer chain again. Both
+    /// write keys and pay. The runtimes are stopped.
     private func forkedStore(
-        keyBytes: (UInt8, UInt8), aloneWindow: UInt64 = 50, window: UInt64
-    ) async throws -> (storage: NodeStorage, remote: IvyRootContentSource, main: [String], fork: [String]) {
+        keyBytes: (UInt8, UInt8), window: UInt64
+    ) async throws -> (storage: NodeStorage, main: [String], fork: [String]) {
         let miner: Key = CryptoUtils.generateKeyPair()
         let producer = try host(keyByte: keyBytes.0)
         let (producerRuntime, _) = try await start(producer)
@@ -727,13 +555,13 @@ final class StateWindowTests: XCTestCase {
         do {
             let (runtime, storage) = try await start(node)
             try await eventually("the node executes the producer's 3 blocks") { runtime.published.value?.actOnTip == main[3] }
-            try await eventually("the counts reach 3", passes: runtime) { try await self.settled(storage, at: main[3]) }
+            try await eventually("the state is 3's", passes: runtime) { try await self.settled(storage, at: main[3]) }
             await runtime.stop()
         }
         var fork: [String] = []
         do {
             let alone = try host(
-                keyByte: keyBytes.1, storageDirectory: node.configuration.storagePath, state: .recent, stateWindow: aloneWindow
+                keyByte: keyBytes.1, storageDirectory: node.configuration.storagePath, state: .recent, stateWindow: window
             )
             let (runtime, storage) = try await start(alone)
             fork.append(try await mine(runtime, nonce: 2, [
@@ -742,7 +570,7 @@ final class StateWindowTests: XCTestCase {
             fork.append(try await mine(runtime, nonce: 3, [
                 Action(key: "abc", oldValue: "1", newValue: "2"), Action(key: "f2", oldValue: nil, newValue: "1"),
             ], paying: CryptoUtils.generateKeyPair()))
-            try await eventually("the counts reach 5'", passes: runtime) { try await self.settled(storage, at: fork[1]) }
+            try await eventually("the state is 5''s", passes: runtime) { try await self.settled(storage, at: fork[1]) }
             await runtime.stop()
         }
         main.append(try await mine(producerRuntime, nonce: 2, [
@@ -763,195 +591,27 @@ final class StateWindowTests: XCTestCase {
         )
         let (runtime, storage) = try await start(rejoined)
         try await eventually("the node moves to the producer's chain") { runtime.published.value?.actOnTip == main[9] }
-        // A tip on another branch moves the counts at once, with no pass.
-        try await eventually("the counts leave the fork for the producer's chain") {
-            try await self.counted(storage).marker.map { main.contains($0.tip.cid) } == true
-        }
-        try await eventually("the counts reach 9", passes: runtime) { try await self.settled(storage, at: main[9]) }
+        try await eventually("the state is 9's", passes: runtime) { try await self.settled(storage, at: main[9]) }
         await runtime.stop()
         await producerRuntime.stop()
-        return (storage, IvyRootContentSource(ivy: runtime.ivy, policy: rejoined.configuration.resourcePolicy), main, fork)
+        return (storage, main, fork)
     }
 
-    /// The oracle over every move the counts make, on one store with two
-    /// forks: extending a block at a time, a reorg to the other fork within
-    /// the window, a jump of several blocks, the tip back down to the fork
-    /// point, the window shrinking and growing (as across a restart), a
-    /// settle that wrote nothing (a store failure, or a stop before the
-    /// write: the next one moves from the marker), counts the store refuses
-    /// (a count taken below 0, a stale marker) and a fork below the cursor,
-    /// both answered by a state sync; then a seeded random walk over every
-    /// block and windows of 1 to 6. After each move the counts are the
-    /// places of the tip's state plus what the blocks above the cursor
-    /// replaced.
-    func testTheCountsFollowEveryMoveOfTheTip() async throws {
-        let forked = try await forkedStore(keyBytes: (0xe3, 0xe4), window: 50)
-        let (main, fork) = (forked.main, forked.fork)
-        let counts = CountsDriver(test: self, storage: forked.storage, remote: forked.remote)
-        func isResync(_ outcome: CountedOutcome) -> Bool { if case .resync = outcome { true } else { false } }
-        func isSettled(_ outcome: CountedOutcome) -> Bool { if case .settled = outcome { true } else { false } }
-
-        // From block 1's state.
-        try await counts.resync(main[1], 1)
-        var at = try await counts.cursor()
-        XCTAssertEqual(at, main[1])
-        // A block at a time.
-        for block in main[2...5] { try await counts.settle(block, 50) }
-        // A reorg within the window, to the other fork.
-        try await counts.settle(fork[1], 50)
-        // A jump of several blocks, back to the first fork.
-        try await counts.settle(main[9], 50)
-        // Back down to the fork point, and up again, walking the counts'
-        // chain again instead of the one the last move left.
-        try await counts.settle(main[3], 50)
-        try await counts.settle(fork[0], 50, forget: true)
-        // A window shrunk: the cursor moves to 6.
-        try await counts.settle(main[9], 3)
-        at = try await counts.cursor()
-        XCTAssertEqual(at, main[6])
-        // A window grown: the cursor stays.
-        try await counts.settle(main[8], 50)
-        at = try await counts.cursor()
-        XCTAssertEqual(at, main[6])
-        // A settle to 9 that wrote nothing; the next one, to 9 with a
-        // window of 2, moves from the marker.
-        try await counts.settle(main[9], 2)
-        // A fork below the cursor, and a tip below it: a state sync.
-        var outcome = try await counts.settle(fork[1], 2)
-        XCTAssertTrue(isResync(outcome), "a fork below the cursor")
-        outcome = try await counts.settle(main[5], 2)
-        XCTAssertTrue(isResync(outcome), "a tip below the cursor")
-        try await counts.resync(fork[1], 4)
-        // A stale marker: the store's is read again, and the move made
-        // from it.
-        let stale = try await counts.marker()
-        try await counts.settle(main[9], 4)
-        outcome = try await counts.settle(main[8], 4, marker: stale)
-        XCTAssertTrue(isSettled(outcome), "a stale marker is read again from the store")
-        // A count taken below 0: the state root of the cursor's block,
-        // which the block above it replaced, uncounted behind the node's
-        // back; moving the cursor past that block is refused.
-        try await counts.settle(main[9], 4)
-        let cursorNow = try await counts.cursor()
-        let below = try XCTUnwrap(cursorNow)
-        let fact = try await forked.storage.store.blockFact(below, at: ["Nexus"])
-        let root = try XCTUnwrap(fact?.postStateCID)
-        let current = try await counts.marker()
-        try await forked.storage.broker.adjustCountedRoots(
-            scope: forked.storage.scopes.counted(at: ["Nexus"]), deltas: [root: -1], marker: current, expectedMarker: current
-        )
-        outcome = try await counts.settle(main[9], 2, check: false)
-        XCTAssertTrue(isResync(outcome), "a count taken below 0")
-        try await counts.resync(main[9], 2)
-
-        // A seeded random walk, the chain the last move left forgotten now
-        // and then.
-        var random = SeededGenerator(seed: 0x5eed)
-        let blocks = main + fork
-        for _ in 0..<40 {
-            let tip = blocks[Int.random(in: 0..<blocks.count, using: &random)]
-            let window = UInt64.random(in: 1...6, using: &random)
-            switch try await counts.settle(tip, window, forget: Bool.random(using: &random)) {
-            case .settled: break
-            case .resync: try await counts.resync(tip, window)
-            case .missing(let roots): XCTFail("every node is held: \(roots)")
-            case .failed(let reason): XCTFail(reason)
-            }
-        }
-    }
-
-    /// Lattice's case of a diff that was not exact on a radix split: the
-    /// general state holds `aaa` and `aaab`, a block inserts `aab` (which
-    /// splits the node `aaa` and `aaab` share), and the next updates `aaab`.
-    /// The counts follow both blocks without a state sync.
-    func testTheCountsFollowARadixSplit() async throws {
-        let miner: Key = CryptoUtils.generateKeyPair()
-        let paid = MiningTemplateRequest(recipients: [MiningRecipient(chainPath: ["Nexus"], address: address(miner))])
-        let node = try host(keyByte: 0xf8, state: .recent, stateWindow: 50)
-        let (runtime, storage) = try await start(node)
-        var blocks = [try BlockHeader(node: try await runtime.mineBlock(paid)).rawCID]
-        for (nonce, actions) in [
-            [Action(key: "aaa", oldValue: nil, newValue: "1"), Action(key: "aaab", oldValue: nil, newValue: "3")],
-            [Action(key: "aab", oldValue: nil, newValue: "3")],
-            [Action(key: "aaab", oldValue: "3", newValue: "2")],
-        ].enumerated() {
-            _ = try await runtime.submitTransaction(SubmitTransactionRequest(transaction: try transaction(
-                miner, nonce: UInt64(nonce), moves: [(address(miner), -1)], actions: actions
-            )))
-            blocks.append(try BlockHeader(node: try await runtime.mineBlock(paid)).rawCID)
-        }
-        let tip = try XCTUnwrap(blocks.last)
-        try await eventually("the counts reach the tip", passes: runtime) { try await self.settled(storage, at: tip) }
-        await runtime.stop()
-        let counts = CountsDriver(
-            test: self, storage: storage,
-            remote: IvyRootContentSource(ivy: runtime.ivy, policy: node.configuration.resourcePolicy)
-        )
-        try await counts.resync(blocks[0], 1)
-        for block in blocks.dropFirst() {
-            let outcome = try await counts.settle(block, 50)
-            guard case .settled = outcome else { return XCTFail("the counts follow \(block): \(outcome)") }
-        }
-    }
-
-    /// A block inside the window whose stored fact carries a wrong diff
-    /// (as facts older binaries wrote may): it names nothing replaced, so
-    /// the counts would keep what it replaced once the cursor passes it.
-    /// A maintenance pass checks counts that moved since their last check,
-    /// finds them wrong, and a state sync replaces them; once the block is
-    /// below the cursor the counts are exact.
-    func testAMaintenancePassChecksTheCountsAndResyncsWrongOnes() async throws {
-        let miner: Key = CryptoUtils.generateKeyPair()
-        let paid = MiningTemplateRequest(recipients: [MiningRecipient(chainPath: ["Nexus"], address: address(miner))])
-        let node = try host(keyByte: 0xfa, state: .recent, stateWindow: 4, peerSearchInterval: 1)
-        let (runtime, storage) = try await start(node)
-        var tip = ""
-        for _ in 0..<3 { tip = try BlockHeader(node: try await runtime.mineBlock(paid)).rawCID }
-        try await eventually("the counts reach the tip") { try await self.settled(storage, at: tip) }
-        let kept = try await storage.store.stateDiff(tip, at: ["Nexus"])
-        var diff = try XCTUnwrap(kept)
-        XCTAssertFalse(NodeStore.net(diff).replaced.isEmpty, "the block replaced something")
-        diff.replaced = [:]
-        try await storage.store.rewriteStateDiff(of: tip, at: ["Nexus"], to: diff)
-        for _ in 0..<6 { tip = try BlockHeader(node: try await runtime.mineBlock(paid)).rawCID }
-        try await eventually("a maintenance pass finds the counts wrong and a state sync replaces them") {
-            guard try await self.settled(storage, at: tip) else { return false }
-            let now = try await self.oracle(storage)
-            return now.counts == now.expected
-        }
-        await runtime.stop()
-        try await assertCountsHold(storage, "after the maintenance check")
-    }
-
-    /// At a start the counts are checked against the store: counts that
-    /// count a node once too often (as a rollback, or a fault, may leave
-    /// them) are found, and a state sync replaces them.
-    func testAStartChecksTheCountsAndResyncsWrongOnes() async throws {
-        let miner: Key = CryptoUtils.generateKeyPair()
-        let paid = MiningTemplateRequest(recipients: [MiningRecipient(chainPath: ["Nexus"], address: address(miner))])
-        let node = try host(keyByte: 0xf9, state: .recent, stateWindow: 2)
+    /// A node that kept all state moves to `recent`: its state is its
+    /// tip's with no new block and no peer.
+    func testANodeMovingToRecentSyncsAtItsTip() async throws {
+        let (producer, producerRuntime, blocks) = try await produce(0xa1, paying: CryptoUtils.generateKeyPair(), 5)
+        var node = try host(keyByte: 0xa2, peers: [producer.endpoint])
         do {
-            let (runtime, storage) = try await start(node)
-            var tip = ""
-            for _ in 0..<4 { tip = try BlockHeader(node: try await runtime.mineBlock(paid)).rawCID }
-            try await eventually("the counts reach the tip") { try await self.settled(storage, at: tip) }
+            let (runtime, _) = try await start(node)
+            try await eventually("the node follows the producer") { runtime.published.value?.actOnTip == blocks[4] }
             await runtime.stop()
-            let fact = try await storage.store.blockFact(tip, at: ["Nexus"])
-            let root = try XCTUnwrap(fact?.postStateCID)
-            let marker = try await counted(storage).marker?.text
-            try await storage.broker.adjustCountedRoots(
-                scope: storage.scopes.counted(at: ["Nexus"]), deltas: [root: 1], marker: try XCTUnwrap(marker), expectedMarker: marker
-            )
-            let wrong = try await oracle(storage)
-            XCTAssertNotEqual(wrong.counts, wrong.expected)
         }
+        await producerRuntime.stop()
+        node = try host(keyByte: 0xa2, storageDirectory: node.configuration.storagePath, state: .recent, stateWindow: 4)
         let (runtime, storage) = try await start(node)
-        try await eventually("the check finds the counts wrong and a state sync replaces them") {
-            let now = try await self.oracle(storage)
-            return now.counts == now.expected
-        }
+        try await eventually("the state is the tip's") { try await self.settled(storage, at: blocks[4]) }
         await runtime.stop()
-        try await assertCountsHold(storage, "after the start's check")
     }
 
     /// A child chain behaves as Nexus does: a node hosting Nexus/Alpha on
@@ -959,7 +619,7 @@ final class StateWindowTests: XCTestCase {
     /// whole current state. After its store is swept, with no peer, it
     /// answers a read of an account Alpha paid long ago and pools an Alpha
     /// transaction spending from it. A chain no longer hosted keeps no
-    /// window, counts or staging.
+    /// state.
     func testAChildChainOnRecentKeepsItsWindowAndItsWholeCurrentState() async throws {
         let payer: Key = CryptoUtils.generateKeyPair()
         let producer = try host(keyByte: 0xd5, hosted: true)
@@ -992,22 +652,11 @@ final class StateWindowTests: XCTestCase {
             try await eventually("the node executes Alpha's tip") {
                 await runtime.levelReads[Self.alpha]?.readSnapshot().tipCID == alphaTip
             }
-            var heights: [UInt64] = []
-            do {
-                try await eventually("Alpha's window is its last 2 blocks", passes: runtime) {
-                    heights = try await self.windowHeights(storage, at: Self.alpha)
-                    return heights == [alphaHeight - 1, alphaHeight]
-                }
-            } catch {
-                XCTFail("Alpha's windows \(heights), tip height \(alphaHeight)")
-                throw error
-            }
-            try await eventually("Alpha's counts reach its tip", passes: runtime) {
-                try await self.settled(storage, at: alphaTip, path: Self.alpha)
+            try await eventually("Alpha's state is its tip's, with only its window kept", passes: runtime) {
+                try await self.settled(storage, at: alphaTip, path: Self.alpha, window: 2)
             }
             await runtime.stop()
             try await storage.stores.sweep()
-            try await assertCountsHold(storage, at: Self.alpha)
         }
         await producerRuntime.stop()
         let alone = try host(keyByte: 0xd6, storageDirectory: node.configuration.storagePath, state: .recent, stateWindow: 2, hosted: true)
@@ -1022,17 +671,14 @@ final class StateWindowTests: XCTestCase {
             transaction: try transaction(payer, nonce: 0, moves: [(address(payer), -1)], chainPath: Self.alpha)
         ))
         XCTAssertEqual(response.mempoolCount, 1, "the Alpha transaction is checked against this store's state, and pooled")
-        // Something Alpha's store holds, staged.
-        try await storage.broker(at: Self.alpha).mergeRetainedRoots(
-            scope: storage.scopes.staging(at: Self.alpha), roots: [alphaTip]
-        )
         let file = node.configuration.storagePath.appendingPathComponent("volumes")
             .appendingPathComponent(VolumeStores.fileName(Self.alpha))
         try await runtime.host([])
-        // A chain no longer hosted keeps no store: no window, counts,
-        // staging or body, once none of its jobs runs.
-        try await eventually("Alpha's store goes") {
+        // A chain no longer hosted keeps no store and no state, once none
+        // of its jobs runs.
+        try await eventually("Alpha's store and state go") {
             storage.stores.opened(at: Self.alpha) == nil && !FileManager.default.fileExists(atPath: file.path)
+                && (try? storage.store.stateTips()[Self.alpha]) == nil
         }
         await runtime.stop()
     }
@@ -1095,59 +741,6 @@ final class StateWindowTests: XCTestCase {
         await runtime.stop()
     }
 
-    /// A start on `recent` lets go of the staging of a chain whose counts
-    /// have a marker, and hands the loop that marker.
-    func testAStartLetsGoOfCountsNoLongerNeeded() async throws {
-        let node = try host(keyByte: 0xf6, state: .recent)
-        let genesis = node.configuration.nexusGenesisCID
-        let storage = try await NodeStorage.openWhenFree(configuration: node.configuration)
-        do {
-            let scopes = storage.scopes
-            // Counts of Nexus at its genesis, which hold nothing of its
-            // state, but have a marker.
-            try await storage.broker.adjustCountedRoots(
-                scope: scopes.counted(at: ["Nexus"]), deltas: [genesis: 1], marker: "0 \(genesis) 0 \(genesis)",
-                expectedMarker: nil
-            )
-            try await storage.broker.mergeRetainedRoots(scope: scopes.staging(at: ["Nexus"]), roots: [genesis])
-        }
-        let markers = await storage.stateBackend.settleCountedScopes(hosted: [["Nexus"]])
-        XCTAssertEqual(markers, [["Nexus"]: "0 \(genesis) 0 \(genesis)"])
-        let counts = try await storage.broker.countedScopes(prefix: storage.scopes.countedPrefix)
-        XCTAssertEqual(counts, [storage.scopes.counted(at: ["Nexus"])], "the counts stay")
-        let staging = try await storage.broker.retainedScopes(prefix: storage.scopes.stagingPrefix)
-        XCTAssertEqual(staging, [], "and the staging of counts with a marker goes")
-    }
-
-    /// Counts kept on `recent` are kept with the chain on `all`, then
-    /// dropped: the tip's whole state stays after a sweep. On `none` they
-    /// are dropped.
-    func testLeavingRecentDropsTheCounts() async throws {
-        let miner: Key = CryptoUtils.generateKeyPair()
-        let paid = MiningTemplateRequest(recipients: [MiningRecipient(chainPath: ["Nexus"], address: address(miner))])
-        let node = try host(keyByte: 0xf7, state: .recent, stateWindow: 2)
-        var tip = ""
-        do {
-            let (runtime, storage) = try await start(node)
-            for _ in 0..<5 { tip = try BlockHeader(node: try await runtime.mineBlock(paid)).rawCID }
-            try await eventually("the counts reach the tip", passes: runtime) { try await self.settled(storage, at: tip) }
-            await runtime.stop()
-        }
-        for state in [StateRetention.all, .none] {
-            let next = try host(keyByte: 0xf7, storageDirectory: node.configuration.storagePath, state: state)
-            let (runtime, storage) = try await start(next)
-            try await eventually("the node is at the tip") { runtime.published.value?.actOnTip == tip }
-            await runtime.stop()
-            let counts = try await storage.broker.countedScopes(prefix: storage.scopes.countedPrefix)
-            XCTAssertEqual(counts, [], "no counts on \(state)")
-            if state == .all {
-                try await storage.stores.sweep()
-                let whole = try await stateNodes(of: tip, in: storage)
-                XCTAssertNotNil(whole, "what the counts kept is kept with the chain")
-            }
-        }
-    }
-
     /// The default keeps the state of every block, under no window.
     func testANodeOnAllKeepsEveryState() async throws {
         let node = try host(keyByte: 0xb6)
@@ -1158,8 +751,6 @@ final class StateWindowTests: XCTestCase {
             let state = try await stateNodes(of: block, in: storage)
             XCTAssertNotNil(state)
         }
-        let heights = try await windowHeights(storage)
-        XCTAssertEqual(heights, [])
         await runtime.stop()
     }
 
@@ -1183,69 +774,6 @@ final class StateWindowTests: XCTestCase {
         XCTAssertEqual(set.stateWindow(for: ["Nexus", "Alpha"]), 500)
         XCTAssertEqual(try configuration(.none, FinalityWindows(all: 10)).stateWindow(for: ["Nexus"]), 1)
         XCTAssertNil(try configuration(.all, FinalityWindows(all: 10)).stateWindow(for: ["Nexus"]))
-    }
-}
-
-extension NodeStore {
-    /// Rewrites the kept state diff of `block` to `diff`, as an older
-    /// binary wrote an inexact one.
-    func rewriteStateDiff(of block: String, at chainPath: [String], to diff: StateDiff) throws {
-        let changed = try database.execute(
-            "UPDATE state_diffs SET diff = ?3 WHERE chain_path = ?1 AND block_cid = ?2",
-            params: [.text(chainPath.joined(separator: "/")), .text(block), .blob(try Self.encode(diff))]
-        )
-        XCTAssertEqual(changed, 1)
-    }
-}
-
-/// Drives a stopped node's counts as its loop does, and checks them
-/// against the oracle after each move that wrote.
-private final class CountsDriver {
-    let test: StateWindowTests
-    let storage: NodeStorage
-    let remote: IvyRootContentSource
-    let path = ["Nexus"]
-    /// The chain the last move left, as the loop keeps it.
-    var known: [String]?
-
-    init(test: StateWindowTests, storage: NodeStorage, remote: IvyRootContentSource) {
-        (self.test, self.storage, self.remote) = (test, storage, remote)
-    }
-
-    func marker() async throws -> String {
-        let marker = try await storage.broker.countedState(scope: storage.scopes.counted(at: path)).marker
-        return try XCTUnwrap(marker)
-    }
-
-    func cursor() async throws -> String? { CountedMarker(try await marker())?.cursor.cid }
-
-    @discardableResult
-    func settle(
-        _ tip: String, _ window: UInt64, forget: Bool = false, marker given: String? = nil, check: Bool = true,
-        file: StaticString = #filePath, line: UInt = #line
-    ) async throws -> CountedOutcome {
-        let marker = if let given { given } else { try await marker() }
-        let outcome = await storage.settleCounted(
-            at: path, tip: tip, window: window, marker: marker, known: forget || given != nil ? nil : known
-        )
-        if case .settled(_, let next) = outcome {
-            known = next
-            if check { try await test.assertCountsHold(storage, "settled at \(tip.suffix(6)) w\(window)", file: file, line: line) }
-        }
-        return outcome
-    }
-
-    /// A state sync of a block a few below `tip`, committed moved to it.
-    func resync(_ tip: String, _ window: UInt64, file: StaticString = #filePath, line: UInt = #line) async throws {
-        let block = try await storage.countedSyncBlock(at: path, below: tip, window: window)
-        let places = try await storage.syncCountedState(at: path, block: block, remote: remote)
-        let outcome = await storage.commitCounted(at: path, block: block, places: places, tip: tip, window: window)
-        guard case .settled(_, let next) = outcome else {
-            return XCTFail("the state sync commits: \(outcome)", file: file, line: line)
-        }
-        known = next
-        await storage.releaseStaging(at: path)
-        try await test.assertCountsHold(storage, "synced at \(block.height), moved to \(tip.suffix(6))", file: file, line: line)
     }
 }
 

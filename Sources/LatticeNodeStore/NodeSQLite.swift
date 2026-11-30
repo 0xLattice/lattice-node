@@ -254,6 +254,16 @@ package struct NodeSQLiteStep {
         return Data(bytes: bytes, count: count)
     }
 
+    /// The column as it is stored.
+    package func value(_ index: Int32) -> NodeSQLiteValue {
+        switch sqlite3_column_type(statement, index) {
+        case SQLITE_INTEGER: .int(sqlite3_column_int64(statement, index))
+        case SQLITE_TEXT: .text(String(cString: sqlite3_column_text(statement, index)))
+        case SQLITE_BLOB: .blob(blob(index) ?? Data())
+        default: .null
+        }
+    }
+
     /// The column as an integer, or nil when it is not one.
     package func int(_ index: Int32) -> Int64? {
         guard sqlite3_column_type(statement, index) == SQLITE_INTEGER else { return nil }

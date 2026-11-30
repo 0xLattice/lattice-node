@@ -153,101 +153,39 @@ extension NodeStorage {
         }.value
     }
 
-    /// The state sync of the chain at `path`: every node of the state of
-    /// `block`, with each place it holds there. Each is pinned under the
-    /// chain's staging scope as it is visited, what this store lacks read
-    /// from peers and stored as its own Volume, checked against its CID, as
-    /// an execution stores what it loaded. Nothing is kept in memory but
-    /// the counts and one depth of the tree at a time. A sync that fails
-    /// lets go of what staging holds beyond what it reached, so staging
-    /// never grows past one attempt.
-    nonisolated func syncCountedState(
-        at path: ChainPath, block: CountedMarker.Block, remote: IvyRootContentSource
-    ) async throws -> [String: Int] {
-        guard let fact = try await store.blockFact(block.cid, at: path) else {
-            throw NodeStorageError.missingBlockFact(block.cid)
-        }
-        let root = fact.postStateCID
+    /// What a move of the chain at `path`'s rows to `tip` lacked (a state
+    /// below the window, a row lost), read from peers off the loop: every
+    /// node of the tip's state that no state this node keeps holds, checked
+    /// against its CID as a session checks what it receives, then kept by
+    /// hash at the tip's height (node design §4.9c), so the next move finds
+    /// it. The state is walked one depth at a time; what is held locally is
+    /// read from here.
+    nonisolated func fillState(_ tip: StateTip, at path: ChainPath, remote: IvyRootContentSource) async throws {
         let hosts = ChainHosts.of(path, nexusGenesisCID: configuration.nexusGenesisCID)
         var places: [String: Int] = [:]
-        do {
-            try await walkState(root, into: &places) { batch in
-                try await stage(batch, of: root, at: path, hosts: hosts, remote: remote)
-            }
-        } catch {
-            let scope = scopes.staging(at: path)
-            if let broker = stores.opened(at: path), let staged = try? await broker.retainedRoots(scope: scope) {
-                let unreached = staged.filter { places[$0] == nil }
-                if !unreached.isEmpty { _ = try? await broker.releaseRetainedRoots(scope: scope, roots: unreached) }
-            }
-            throw error
-        }
-        return places
-    }
-
-    /// One batch of a state sync, in one session: what this store holds is
-    /// pinned under the staging scope first, so nothing lets go of it
-    /// meanwhile; the rest is read, stored and pinned. Returns the nodes
-    /// each one names; throws when one could not be read or pinned.
-    private nonisolated func stage(
-        _ batch: [any Header], of root: String, at path: ChainPath, hosts: ChainHosts?, remote: IvyRootContentSource
-    ) async throws -> [String: [any Header]] {
-        let scope = scopes.staging(at: path)
-        let broker = try stores.store(at: path)
-        let lacked = Set(try await retainHeld(batch.map(\.rawCID), scope: scope, in: broker))
-        return try await remote.withRootTracing(root, bundle: false, hosts: hosts) { session in
-            let fetcher = readersReads(through: session, .chain(path))
-            let resolved = try await withThrowingTaskGroup(of: (any Header).self) { group in
-                for header in batch { group.addTask { try await header.resolve(fetcher: fetcher) } }
-                return try await group.reduce(into: [any Header]()) { $0.append($1) }
-            }
-            let storage = NodeImportStorage(storage: broker)
-            for header in resolved where lacked.contains(header.rawCID) {
-                guard let volume = header as? any Volume else { continue }
-                try await volume.store(storer: storage)
-            }
-            try await storage.commit()
-            if let missed = try await retainHeld(Array(lacked), scope: scope, in: broker).first {
-                throw NodeStorageError.missingMaterializedVolume(missed)
-            }
-            return Dictionary(resolved.map { ($0.rawCID, Self.children(of: $0)) }) { first, _ in first }
-        }.value
-    }
-
-    /// The heal: the roots an adjustment found this store lacks, read from
-    /// peers, each checked against its CID, stored, and pinned under the
-    /// chain's staging scope until the counts name them.
-    nonisolated func healCounted(_ roots: [String], at path: ChainPath, remote: IvyRootContentSource) async throws {
-        let scope = scopes.staging(at: path)
-        let hosts = ChainHosts.of(path, nexusGenesisCID: configuration.nexusGenesisCID)
-        let broker = try stores.store(at: path)
-        for root in try await retainHeld(roots, scope: scope, in: broker) {
-            try Task.checkCancellation()
-            let read = await remote.withRootTracing(root, bundle: false, hosts: hosts) { session in
-                await session.volume(rootCID: root)
-            }
-            guard let volume = read.value else { throw NodeStorageError.missingMaterializedVolume(root) }
-            // The session holds only what it checked on receipt.
-            try await broker.storeVolumesLocal([try ValidatedVolume(trusting: volume)])
-            if let missed = try await retainHeld([root], scope: scope, in: broker).first {
-                throw NodeStorageError.missingMaterializedVolume(missed)
-            }
+        try await walkState(tip.root, into: &places) { batch in
+            var missing: Set<String> = []
+            // The chain's own state, as the move reads it: a node another
+            // chain holds is read (from that chain, as it may) and kept for
+            // this one.
+            for header in batch where store.stateNode(header.rawCID, chains: [path]) == nil { missing.insert(header.rawCID) }
+            let read = missing
+            return try await remote.withRootTracing(tip.root, bundle: false, hosts: hosts) { session in
+                let fetcher = readersReads(through: session, .chain(path))
+                let resolved = try await withThrowingTaskGroup(of: (any Header).self) { group in
+                    for header in batch { group.addTask { try await header.resolve(fetcher: fetcher) } }
+                    return try await group.reduce(into: [any Header]()) { $0.append($1) }
+                }
+                let nodes = resolved.filter { read.contains($0.rawCID) }.compactMap { header -> (cid: String, bytes: Data)? in
+                    Self.encoded(header).map { (header.rawCID, $0) }
+                }
+                if !nodes.isEmpty { try await store.keepStateNodes(nodes, at: path) }
+                return Dictionary(resolved.map { ($0.rawCID, Self.children(of: $0)) }) { first, _ in first }
+            }.value
         }
     }
-}
 
-extension StateBackend {
-    /// A state sync of the chain at `path` below `tip`: the block it reads,
-    /// then every node of that block's state with its places.
-    func syncCounts(
-        at path: ChainPath, below tip: String, window: UInt64, remote: IvyRootContentSource
-    ) async throws -> (CountedMarker.Block, [String: Int]) {
-        let block = try await storage.countedSyncBlock(at: path, below: tip, window: window)
-        return (block, try await storage.syncCountedState(at: path, block: block, remote: remote))
-    }
-
-    /// The roots a move found missing, read from peers.
-    func healCounts(_ roots: [String], at path: ChainPath, remote: IvyRootContentSource) async throws {
-        try await storage.healCounted(roots, at: path, remote: remote)
+    private static func encoded<H: Header>(_ header: H) -> Data? {
+        header.node?.toData()
     }
 }

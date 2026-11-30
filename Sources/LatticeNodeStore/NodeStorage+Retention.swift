@@ -9,16 +9,14 @@ import LatticeNodeSupport
 /// The names content is pinned under. A Volume stays while any scope names
 /// it, and each scope says why.
 ///
-/// - The chain scope holds what every level's executions read and created
-///   (state, specs, policy modules) and the Nexus genesis block.
+/// State is not here: it is in state.db, by position and by hash
+/// (`NodeStore+State`, node design §4.9c).
+///
+/// - The chain scope holds the constants, specs and policy modules every
+///   level reads, and the Nexus genesis block.
 /// - When the operator does not keep all state, a chain's rules scope holds
 ///   its spec and the policy modules the spec names, which every block of
 ///   the chain reads, until it is no longer hosted.
-/// - When the operator keeps recent state, a chain's window scopes hold
-///   what its last executions stored, and its counted scope (counted
-///   roots, not retained ones) every node of its current state and what
-///   its last blocks replaced. Its staging scope holds what a state sync
-///   or a heal read, until the counts name it.
 /// - A block's body, its own Volume and its transactions', is pinned under
 ///   the name of that block on its chain: two blocks that carry one
 ///   transaction each keep it, and letting go of one block lets go of
@@ -27,32 +25,6 @@ package struct RetentionScopes: Sendable {
     package let chain: String
 
     package var bodyPrefix: String { chain + ":body:" }
-
-    /// What the executions of the chain at `path` stored at `height`, when
-    /// the operator keeps recent state. Zero-padded, so the scopes of a
-    /// chain list in height order.
-    package func window(at path: ChainPath, height: UInt64) -> String {
-        let digits = String(height)
-        return windowPrefix(at: path) + String(repeating: "0", count: max(0, 20 - digits.count)) + digits
-    }
-
-    package func windowPrefix(at path: ChainPath) -> String { windowsPrefix + path.joined(separator: "/") + ":" }
-
-    package var windowsPrefix: String { chain + ":window:" }
-
-    /// The counts of the chain at `path`, a counted scope: the places each
-    /// node holds in its act-on tip's state, plus those the blocks above
-    /// its cursor replaced. Its marker is a `CountedMarker`.
-    package func counted(at path: ChainPath) -> String { countedPrefix + path.joined(separator: "/") }
-
-    package var countedPrefix: String { chain + ":counted:" }
-
-    /// What a state sync or a heal of the chain at `path` read, held until
-    /// the counts name it.
-    package func staging(at path: ChainPath) -> String { stagingPrefix + path.joined(separator: "/") }
-
-    package var stagingPrefix: String { chain + ":staging:" }
-
 
     package var readsPrefix: String { chain + ":reads:" }
 
@@ -84,9 +56,8 @@ package struct RetentionScopes: Sendable {
     }
 }
 
-/// The retention mechanism: pinning and releasing under the scopes above,
-/// and the counts' moves, checks, heals and state syncs. What state is kept
-/// under which scope, and when it goes, the state scheme decides
+/// The retention mechanism: pinning and releasing under the scopes above.
+/// Where a block's rules and reads are kept the state scheme decides
 /// (`StateBackend`); bodies and operator pins are decided here. Nothing
 /// here is needed for the node to be right: content let go of is fetched
 /// again by whatever reads it next.
@@ -270,172 +241,7 @@ extension NodeStorage {
         try await release(scope: scope, in: broker)
     }
 
-    // MARK: - State: recent
-
-    /// With a state window of `window` blocks: what executions stored at
-    /// heights more than a window below `height`, the tip's, goes, in one
-    /// commit however many heights that is, and their state diffs. On
-    /// `recent` what the counts name stays; on `none` what a newer block
-    /// still names is read from peers when something reads it.
-    package nonisolated func letGoOfState(at path: ChainPath, below height: UInt64, window: UInt64) async {
-        guard height >= window else { return }
-        let kept = scopes.window(at: path, height: height - window + 1)
-        do {
-            let broker = try stores.store(at: path)
-            try await broker.releaseRetainedScopes(
-                try await broker.retainedScopes(prefix: scopes.windowPrefix(at: path)).filter { $0 < kept }
-            )
-            try await store.dropStateDiffs(at: path, below: height - window + 1)
-        } catch {
-            syncTrace("state below \(height) not let go of: \(error)")
-        }
-    }
-
-
-    // MARK: - State: the whole current state, on recent
-
-    /// Moves the counts of the chain at `path` from `marker` to `tip`, its
-    /// act-on block, in one adjustment under the marker: every node of the
-    /// tip's state is counted for each place it holds, and every node the
-    /// blocks above the cursor replaced for each place it lost, the cursor
-    /// a window below the tip, or where it was if that is higher. `known`
-    /// is the chain the last move returned. A marker that is not the
-    /// store's is read again from the store and the move tried once more
-    /// from it.
-    package nonisolated func settleCounted(
-        at path: ChainPath, tip: String, window: UInt64, marker: String, known: [String]?
-    ) async -> CountedOutcome {
-        let broker: DiskBroker
-        do { broker = try stores.store(at: path) } catch { return .failed("\(error)") }
-        var (marker, known, retry) = (marker, known, false)
-        while true {
-            guard let counted = CountedMarker(marker) else { return .resync("marker \(marker) unreadable") }
-            let change: CountedChange
-            do {
-                guard let found = try await store.countedChange(at: path, from: counted, to: tip, window: window, known: known) else {
-                    return .resync("\(counted.cursor.cid) at \(counted.cursor.height) is not below \(tip) on its chain")
-                }
-                change = found
-            } catch {
-                return .failed("\(error)")
-            }
-            guard change.marker != counted else { return .settled(marker, known: change.known) }
-            do {
-                try await broker.adjustCountedRoots(
-                    scope: scopes.counted(at: path), deltas: change.deltas, marker: change.marker.text, expectedMarker: marker
-                )
-                return .settled(change.marker.text, known: change.known)
-            } catch BrokerError.countedMarkerMismatch where !retry {
-                do {
-                    guard let stored = try await broker.countedState(scope: scopes.counted(at: path)).marker else {
-                        return .resync("no marker")
-                    }
-                    (marker, known, retry) = (stored, nil, true)
-                } catch {
-                    return .failed("\(error)")
-                }
-            } catch {
-                return Self.outcome(of: error)
-            }
-        }
-    }
-
-    /// Makes the counts of the chain at `path` those of the state of
-    /// `block` a state sync read, `places`, moved on to `tip`: in one
-    /// adjustment, the difference from the counts there are, under the
-    /// marker read with them.
-    package nonisolated func commitCounted(
-        at path: ChainPath, block: CountedMarker.Block, places: [String: Int], tip: String, window: UInt64
-    ) async -> CountedOutcome {
-        let current: (marker: String?, counts: [String: Int])
-        let change: CountedChange
-        let broker: DiskBroker
-        do {
-            broker = try stores.store(at: path)
-            current = try await broker.countedState(scope: scopes.counted(at: path))
-            guard let found = try await store.countedChange(
-                at: path, from: CountedMarker(cursor: block, tip: block), to: tip, window: window, known: [block.cid]
-            ) else {
-                return .resync("\(block.cid) at \(block.height) is not below \(tip) on its chain")
-            }
-            change = found
-        } catch {
-            return .failed("\(error)")
-        }
-        var deltas = places
-        for (root, count) in current.counts { deltas[root, default: 0] -= count }
-        for (root, count) in change.deltas { deltas[root, default: 0] += count }
-        do {
-            try await broker.adjustCountedRoots(
-                scope: scopes.counted(at: path), deltas: deltas.filter { $0.value != 0 },
-                marker: change.marker.text, expectedMarker: current.marker
-            )
-            return .settled(change.marker.text, known: change.known)
-        } catch {
-            return Self.outcome(of: error)
-        }
-    }
-
-    private static func outcome(of error: any Error) -> CountedOutcome {
-        switch error as? BrokerError {
-        case .countedRootsMissing(let roots): .missing(roots)
-        case .countedMarkerMismatch, .negativeCount, .countedRootOverflow: .resync("\(error)")
-        default: .failed("\(error)")
-        }
-    }
-
-    /// The check of a chain's counts against the store: the
-    /// places of the state of the marker's tip, walked from this store
-    /// alone, plus what the blocks above the cursor replaced. Returns the
-    /// counts' chain when they match; nil when they do not, a node of the
-    /// state is not held, or the check could not be made: then a state sync
-    /// replaces them.
-    package nonisolated func auditCounted(at path: ChainPath, marker: String) async -> [String]? {
-        do {
-            guard let counted = CountedMarker(marker),
-                  let tip = try await store.blockFact(counted.tip.cid, at: path),
-                  let chain = try await store.chain(from: counted.tip, down: counted.cursor, at: path) else { return nil }
-            // The counts are their chain's store's: the walk reads that
-            // store alone, not even its ancestors'.
-            let own = CoalescingFetcher(try stores.store(at: path))
-            var expected: [String: Int] = [:]
-            try await walkState(tip.postStateCID, into: &expected) { batch in
-                let resolved = try await withThrowingTaskGroup(of: (any Header).self) { group in
-                    for header in batch { group.addTask { try await header.resolve(fetcher: own) } }
-                    return try await group.reduce(into: [any Header]()) { $0.append($1) }
-                }
-                return Dictionary(resolved.map { ($0.rawCID, Self.children(of: $0)) }) { first, _ in first }
-            }
-            for cid in chain.dropFirst() {
-                guard let diff = try await store.stateDiff(cid, at: path) else { return nil }
-                for (cid, count) in NodeStore.net(diff).replaced { expected[cid, default: 0] += count }
-            }
-            let stored = try await stores.store(at: path).countedState(scope: scopes.counted(at: path))
-            return stored.marker == marker && stored.counts == expected ? chain : nil
-        } catch {
-            syncTrace("counts of \(path) not checked: \(error)")
-            return nil
-        }
-    }
-
-    /// The block a state sync of the chain at `path` reads the state of: a
-    /// few below `tip` on its chain, so a short reorganization leaves it on
-    /// the act-on chain, and within the window, whose scopes still hold
-    /// what the blocks above it created. The counts move on from it to the
-    /// tip with the diffs of the blocks above it; when one is not kept (a
-    /// block executed before the node kept diffs, or one whose window went),
-    /// it is the tip itself, whose state needs no diff to reach it: snap
-    /// sync's pivot at the head.
-    package nonisolated func countedSyncBlock(at path: ChainPath, below tip: String, window: UInt64) async throws -> CountedMarker.Block {
-        guard let top = try await store.ancestor(of: tip, depth: 0, at: path),
-              let block = try await store.ancestor(of: tip, depth: min(6, window / 2), at: path) else {
-            throw NodeStorageError.missingBlockFact(tip)
-        }
-        let follows = try await store.countedChange(
-            at: path, from: CountedMarker(cursor: block, tip: block), to: tip, window: window, known: [block.cid]
-        ) != nil
-        return follows ? block : top
-    }
+    // MARK: - State
 
     /// Walks the state whose root is `root` one depth at a time, adding to
     /// `places` the places each node holds; `read` gives the nodes each node
@@ -459,30 +265,4 @@ extension NodeStorage {
             }
         }
     }
-
-    /// Lets go of what a state sync or a heal of the chain at `path` read:
-    /// once the counts name it, or the chain is no longer counted.
-    package nonisolated func releaseStaging(at path: ChainPath) async {
-        do {
-            try await release(scope: scopes.staging(at: path), at: path)
-        } catch {
-            syncTrace("staging of \(path) not released: \(error)")
-        }
-    }
-
-}
-
-/// Where a settle of a chain's counts left them.
-package enum CountedOutcome: Sendable {
-    /// Moved, or already where they belong: their marker now, and the
-    /// blocks from the cursor up to the tip.
-    case settled(String, known: [String])
-    /// Refused whole: these roots would be counted and this store lacks
-    /// them. A heal reads them, then the settle runs again.
-    case missing([String])
-    /// The counts cannot follow the tip, or the store refused them as they
-    /// are: a state sync replaces them.
-    case resync(String)
-    /// The store failed: nothing changed, and the next settle tries again.
-    case failed(String)
 }

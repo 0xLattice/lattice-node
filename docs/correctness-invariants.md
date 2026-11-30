@@ -112,15 +112,17 @@ gaps.
   to the pool from this store, and from peers for a body it let go of; one
   no peer serves is not returned. State and facts are untouched, and the node builds
   on a block whose body is gone. Pinned by `BlockBodiesTests`.
-- **NODE-STORAGE-002.h** — With `state: recent` what a step's executions
-  stored is named by its chain and the height of the step's newest block,
-  and is let go of once the chain's tip is a state window or more above it
-  (`--state-window`, 64 blocks unless the operator sets one, per chain or
-  for every chain); `none` is a window of one block, and on `recent` a
-  window is let go of only once the chain's counts reached the tip. A start
-  lets go of the scopes and counts earlier versions kept a tip's state
-  under. State the store lacks is read from peers by execution, preflight
-  and state reads alike. Pinned by `StateWindowTests`.
+- **NODE-STORAGE-002.h** — Each hosted chain's state is in `state.db`:
+  the state of its act-on tip by position (`state_nodes`), and by CID the
+  nodes of the states of its last `--state-window` blocks, the tip's
+  counted (64 unless the operator sets one, per chain or for every chain;
+  `none` is a window of one, `all` keeps every state), all moved with each
+  step's facts in one transaction, under a marker naming the block the
+  rows are. Every node of every state in the window reads by CID from this
+  store alone. A move short of a node leaves the rows at a state they hold,
+  and what the tip's state lacks is read from peers, checked, and kept.
+  State the store lacks is read from peers by execution, preflight and
+  state reads alike. Pinned by `StateWindowTests` and `StatePathsTests`.
 - **NODE-STORAGE-002.i** — With `state: recent` or `none` what a stored
   block reads is named by that block until it executes or is found invalid
   (a start lets go of what an executed block's scope still names). Pinned
@@ -128,23 +130,15 @@ gaps.
 - **NODE-STORAGE-002.j** — A Volume the operator pins is named by the
   operator scope until it is unpinned, whatever the other rules keep. Pinned
   by `OperatorPinTests` and `DaemonHTTPTests.testOperatorPinRoutes`.
-- **NODE-STORAGE-002.k** — With `state: recent`, once a chain's counts are
-  in place, its counted scope counts each node for every place it holds in
-  the act-on tip's state plus every place a block above the cursor
-  replaced, the cursor on the tip's chain a window below the tip or higher;
-  a move of the tip never lowers the cursor (a state sync may set it lower);
-  every node it counts is held. The counts move with the tip in one
-  adjustment under their marker; counts that cannot follow, that the store
-  refuses, or that a check (at a start, and at a maintenance pass once they
-  moved) finds do not match the store are
-  replaced whole by a state sync, committed moved to the tip in one
-  adjustment, the old ones serving until then. Pinned by
-  `StateWindowTests.testTheCountsFollowEveryMoveOfTheTip` and the other
-  `StateWindowTests` that check the counts.
+- **NODE-STORAGE-002.k** — The state rows of a chain are exactly the
+  nodes of the state their marker names, each at its place: a move writes
+  what differs and clears what the target no longer holds, and every node
+  it replaces or clears is kept by CID for the window. Pinned by
+  `StatePathsTests`, against an oracle that places a whole state itself.
 - **NODE-STORAGE-002.l** — A chain the configuration does not host has its
   data let go of, live once its level stops and at every start (after
   `state.db` is validated): first its content, its own Volume store with
-  everything in it, then its facts in one transaction. Content goes
+  everything in it, then its facts and state in one transaction. Content goes
   before facts, as a fact naming absent content is no fault (002.f): a
   release a stop or a failure cuts short leaves the chain's facts, which
   name it for the next start. What another chain needs is in its own

@@ -145,9 +145,8 @@ public final class NodeRuntime: Sendable {
         case host(NodeConfiguration, CheckedContinuation<Void, any Error>)
         /// A level's throttled fee projection is due.
         case reproject(ChainPath)
-        /// A state sync or a heal of a chain's counts (`repair` names it)
-        /// ended.
-        case counted(ChainPath, repair: UInt64, CountedRepair)
+        /// A fill of a chain's state from peers ended (`Retention.behind`).
+        case stateFilled(ChainPath, ok: Bool)
         /// A job's read of the live levels (`LiveLevels`).
         case read(@Sendable ([ChainPath: ChainCore]?) -> Void)
         case stop
@@ -475,7 +474,7 @@ public final class NodeRuntime: Sendable {
         ))
         loop = Task {
             var state = initial.take()
-            await state.retention.start(state.core.levels, counts: &state.counts)
+            await state.retention.start(state.core.levels)
             state.refreshView()
             // After the loop ends, inputs are only drained until the stream
             // finishes, so no RPC waits forever.
@@ -494,7 +493,7 @@ public final class NodeRuntime: Sendable {
             }
             state.cancelAll()
             await state.jobs.stop()
-            await state.counts.stop()
+            await state.retention.stop()
         }
     }
 

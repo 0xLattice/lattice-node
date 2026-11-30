@@ -92,7 +92,7 @@ package enum BootRecovery {
         )
         let volumes = try VolumeStores(
             directory: configuration.storagePath, root: configuration.chainPath, hosted: configuration.hostedChildren,
-            headers: HeaderRecords(store: store)
+            headers: HeaderRecords(store: store), state: store
         )
         let retentionScope = [
             configuration.nexusGenesisCID,
@@ -199,15 +199,26 @@ package enum BootRecovery {
         guard case .success(let boot) = booted else {
             throw NodeStorageError.invalidNexusGenesis
         }
-        if let state = boot.materializedPostState {
-            try await NodeStorage.storeExecutedState(state, in: storage)
-        }
         try await storage.commit()
         let roots = await storage.takeStoredVolumeRoots()
         try await stores.broker.mergeRetainedRoots(scope: stores.retentionScope, roots: roots)
         guard !seeded else { return }
-        try await stores.store.stageChainFacts(
-            [boot.facts], logID: UUID().uuidString.lowercased()
+        // Its state goes into the root chain's rows with its facts.
+        var state: StateStep?
+        for case .block(let block) in boot.facts.facts where block.blockHash == header.rawCID {
+            guard let post = boot.materializedPostState else { break }
+            let tip = StateTip(block: block.blockHash, height: block.blockHeight, root: block.postStateCID)
+            state = StateStep(
+                executed: [StateStep.Executed(
+                    block: block.blockHash, height: block.blockHeight, prevState: block.prevStateCID,
+                    state: try LatticeStateHeader(node: post)
+                )],
+                tip: tip, window: configuration.stateWindow(for: configuration.chainPath)
+            )
+        }
+        try await stores.store.stageNodeFacts(
+            [NodeFactBatch(path: configuration.chainPath, facts: [boot.facts], state: state, cursors: [:])],
+            logID: UUID().uuidString.lowercased()
         )
     }
 }

@@ -63,7 +63,7 @@ package actor NodeStore {
     /// The connection the `nonisolated` reads use: in WAL mode, each read
     /// (one at a time, `NodeSQLite`) sees what was committed when it began,
     /// and never waits on a commit.
-    package let reads: NodeSQLite
+    package nonisolated let reads: NodeSQLite
     package let nexusGenesisCID: String
     private let executor = SerialQueueExecutor(label: "LatticeNode.NodeStore")
 

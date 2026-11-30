@@ -162,7 +162,7 @@ extension NodeRuntime.Loop {
             persisting += SyncTrace.now() - before
         }
         await retention.settleBodies(core.levels, configuration: configuration)
-        await retention.settleState(core.levels, counts: &counts)
+        await retention.settleState(core.levels)
         await bodyFetches.order(reordered)
         await retention.releaseReads()
         refreshView(core.touched)
@@ -172,8 +172,11 @@ extension NodeRuntime.Loop {
     private mutating func execute(_ effect: NodeEffect) async -> Bool {
         switch effect {
         case .persist(let batch):
+            // Each level's act-on tip goes with the step's facts: its state
+            // rows move there in the same transaction.
+            let tips = retention.tips(core.levels)
             do {
-                try await storage.persistNodeBatch(batch, logID: core.logID)
+                retention.behind(try await storage.persistNodeBatch(batch, tips: tips, logID: core.logID), tips: tips)
             } catch {
                 // Fail-stop: no later effect of this step may run.
                 failStop(error)
