@@ -18,6 +18,18 @@ package struct StateTip: Sendable, Equatable {
     }
 }
 
+/// `state_tips`: the block a chain's rows are the state of.
+package struct StateTipRow: NodeStoreRecord {
+    package static let table = "state_tips"
+    private let row: Row
+
+    package init(_ row: Row) { self.row = row }
+    package var chain: ChainPath { get throws { try row.text("chain").split(separator: "/").map(String.init) } }
+    package var tip: StateTip {
+        get throws { StateTip(block: try row.text("block"), height: try row.uint64("height"), root: try row.text("root")) }
+    }
+}
+
 /// One level's state in a node step (node design §4.9c): the states its
 /// executions produced, in order, each with the block that produced it,
 /// and where the rows go, the level's act-on tip.
@@ -155,10 +167,8 @@ extension NodeStore {
     /// The block each chain's rows are the state of.
     package nonisolated func stateTips() throws -> [ChainPath: StateTip] {
         var tips: [ChainPath: StateTip] = [:]
-        for row in try reads.query("SELECT chain, block, height, root FROM state_tips") {
-            guard let chain = row["chain"]?.textValue, let block = row["block"]?.textValue,
-                  let height = row["height"]?.intValue, let root = row["root"]?.textValue else { continue }
-            tips[chain.split(separator: "/").map(String.init)] = StateTip(block: block, height: UInt64(height), root: root)
+        for row in try reads.rows(StateTipRow.self, "SELECT chain, block, height, root FROM state_tips") {
+            tips[try row.chain] = try row.tip
         }
         return tips
     }
@@ -196,12 +206,12 @@ extension NodeStore {
         // state that holds it: what the rows replace, with the height after
         // the marker's; a state off the rows' chain, with the height after
         // its own.
-        let marked = try database.query(
-            "SELECT block, height, root FROM state_tips WHERE chain = ?1", params: [.text(chain)]
-        ).first
-        var root = marked?["root"]?.textValue
-        var block = marked?["block"]?.textValue
-        var height = marked?["height"]?.intValue.map { UInt64($0) }
+        let marked = try database.row(
+            StateTipRow.self, "SELECT block, height, root FROM state_tips WHERE chain = ?1", params: [.text(chain)]
+        )?.tip
+        var root = marked?.root
+        var block = marked?.block
+        var height = marked?.height
         for executed in step.executed {
             let tip = StateTip(block: executed.block, height: executed.height, root: executed.state.rawCID)
             if root == nil || root == executed.prevState {

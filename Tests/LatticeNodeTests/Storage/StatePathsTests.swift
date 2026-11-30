@@ -1,5 +1,6 @@
 import Foundation
 import Lattice
+import Synchronization
 import XCTest
 import cashew
 @testable import LatticeNode
@@ -14,21 +15,20 @@ final class StatePathsTests: XCTestCase {
     private typealias TrieHeader = VolumeImpl<Trie>
 
     /// Content by CID, as a store holds it.
-    private final class Store: Fetcher, @unchecked Sendable {
-        private let lock = NSLock()
-        private var nodes: [String: Data] = [:]
+    private final class Store: Fetcher, Sendable {
+        private let nodes = Mutex<[String: Data]>([:])
 
         func fetch(rawCid: String) async throws -> Data {
             guard let data = data(rawCid) else { throw DataErrors.nodeNotAvailable }
             return data
         }
 
-        func data(_ cid: String) -> Data? { lock.withLock { nodes[cid] } }
+        func data(_ cid: String) -> Data? { nodes.withLock { $0[cid] } }
 
         /// Every loaded node of `header`.
         func add(_ header: any Header) {
             guard let node = header.node, let data = node.toData() else { return }
-            lock.withLock { nodes[header.rawCID] = data }
+            nodes.withLock { $0[header.rawCID] = data }
             for property in node.properties() {
                 if let child = node.get(property: property) { add(child) }
             }
