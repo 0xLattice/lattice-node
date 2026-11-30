@@ -182,6 +182,11 @@ public struct IvyRootContentSource: Sendable {
             }
         }
 
+        /// A Volume of the bundle, held and not yet taken.
+        package func holds(_ rootCID: String) -> Bool {
+            lock.withLock { held[rootCID] != nil }
+        }
+
         package func reserve(rootCID: String) -> Bool {
             lock.withLock { attemptedRoots.insert(rootCID).inserted }
         }
@@ -438,6 +443,24 @@ public struct IvyRootContentSource: Sendable {
         }
 
         public var attribution: Attribution { context.trace.snapshot() }
+
+        /// What peers already sent this session, asking nobody: what it took,
+        /// and a Volume its bundle brought, taken as `fetch` takes it
+        /// (checked, credited) with no request. Read before this node's
+        /// stores, so content a bundle brought is not first looked for, and
+        /// missed, in every store.
+        package var received: some ContentSource { Received(session: self) }
+
+        private struct Received: ContentSource {
+            let session: Session
+            func fetch(_ cids: Set<String>) async -> [String: Data] {
+                let found = await session.context.cached(cids)
+                let bundled = cids.subtracting(found.keys).filter(session.context.holds)
+                guard !bundled.isEmpty else { return found }
+                _ = await session.fetch(bundled)
+                return await session.context.cached(cids)
+            }
+        }
 
         /// The session's task was cancelled (`Context.cancel`).
         fileprivate func cancel() {

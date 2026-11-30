@@ -77,8 +77,11 @@ extension NodeStorage {
                 )
             ) { session in
                 // Read into memory, never into the store: what a peer sent is
-                // stored once the block's execution has found it valid.
+                // stored once the block's execution has found it valid. What
+                // the session already received first: once the bundle is in,
+                // the body's entries are there and in no store.
                 let fetcher = CoalescingFetcher(CompositeContentSource([
+                    session.received,
                     ReadTally.wrap("store", stores.reads(.chain(hosts?.path ?? stores.rootPath))), ReadTally.wrap("peers", session),
                 ]))
                 let walked = NodeImportStorage(storage: nil, keepsVolumes: true)
@@ -164,12 +167,11 @@ extension NodeStorage {
         let hosts = ChainHosts.of(path, nexusGenesisCID: configuration.nexusGenesisCID)
         var places: [String: Int] = [:]
         try await walkState(tip.root, into: &places) { batch in
-            var missing: Set<String> = []
             // The chain's own state, as the move reads it: a node another
             // chain holds is read (from that chain, as it may) and kept for
             // this one.
-            for header in batch where store.stateNode(header.rawCID, chains: [path]) == nil { missing.insert(header.rawCID) }
-            let read = missing
+            let asked = Set(batch.map(\.rawCID))
+            let read = asked.subtracting(store.stateNodes(asked, chains: [path]).keys)
             return try await remote.withRootTracing(tip.root, bundle: false, hosts: hosts) { session in
                 let fetcher = readersReads(through: session, .chain(path))
                 let resolved = try await withThrowingTaskGroup(of: (any Header).self) { group in

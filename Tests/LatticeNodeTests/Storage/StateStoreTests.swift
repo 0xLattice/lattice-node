@@ -56,4 +56,17 @@ final class StateStoreTests: XCTestCase {
             XCTAssertNotNil(store.stateNode(node.cid, chains: [nexus]), "the tip's state is held")
         }
     }
+
+    /// A read of several CIDs across several chains answers each from
+    /// whichever chain holds it, and names none that no chain holds.
+    func testABatchReadFindsEachNodeInWhicheverChainHoldsIt() async throws {
+        let store = try store()
+        let alpha: ChainPath = ["Nexus", "Alpha"]
+        let ofNexus = Data("held by Nexus".utf8), ofAlpha = Data("held by Alpha".utf8)
+        try await store.keepStateNodes([("n", ofNexus)], at: nexus)
+        try await store.keepStateNodes([("a", ofAlpha)], at: alpha)
+        let found = store.stateNodes(["n", "a", "none"], chains: [nexus, alpha])
+        XCTAssertEqual(found, ["n": ofNexus, "a": ofAlpha])
+        XCTAssertEqual(store.stateNodes(["a"], chains: [nexus]), [:], "a chain not asked is not read")
+    }
 }

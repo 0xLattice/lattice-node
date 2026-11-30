@@ -265,8 +265,12 @@ package struct StoreReads: ContentSource {
     }
 
     private func stateNode(_ cid: String) -> Data? {
-        guard let state else { return nil }
-        return state.store.stateNode(cid, chains: state.chains)
+        stateNodes([cid])[cid]
+    }
+
+    private func stateNodes(_ cids: Set<String>) -> [String: Data] {
+        guard let state, !cids.isEmpty else { return [:] }
+        return state.store.stateNodes(cids, chains: state.chains)
     }
 
     /// Content whose CID fixes its bytes and that nearly every block names,
@@ -287,7 +291,7 @@ package struct StoreReads: ContentSource {
     package func fetch(_ cids: Set<String>) async -> [String: Data] {
         var found = Self.empty.filter { cids.contains($0.key) }
         var missing = cids.subtracting(found.keys)
-        for cid in missing { if let held = stateNode(cid) { found[cid] = held } }
+        found.merge(stateNodes(missing)) { first, _ in first }
         missing.subtract(found.keys)
         for store in stores {
             guard !missing.isEmpty else { break }

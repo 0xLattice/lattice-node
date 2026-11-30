@@ -102,6 +102,14 @@ package actor NodeStore {
             }
         }
         try database.configureDurability()
+        // A checkpoint every 10,000 pages of log (about 40 MiB), not
+        // SQLite's 1,000: a page the steps change again and again (an
+        // index's, a table's tail) is copied to the database once a
+        // checkpoint, so fewer checkpoints write it fewer times. On the
+        // four-chain bench, 224 → 199 MiB written for a log kept at that
+        // size (node design §4.9d). Block stores keep the default: their
+        // rows are written once.
+        try database.execute("PRAGMA wal_autocheckpoint=10000")
 
         self.database = database
         reads = try NodeSQLite(path: databasePath.path, create: false)

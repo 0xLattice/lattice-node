@@ -136,7 +136,10 @@ extension NodeStore {
     /// The node `cid` as `database` holds it for `chain`: in the rows, or
     /// kept by hash for the window.
     static func stateNode(_ cid: String, chain: String, in database: NodeSQLite) throws -> Data? {
-        let key = stateKey(cid)
+        try stateNode(key: stateKey(cid), chain: chain, in: database)
+    }
+
+    private static func stateNode(key: NodeSQLiteValue, chain: String, in database: NodeSQLite) throws -> Data? {
         var found: Data?
         for sql in [
             "SELECT node FROM state_nodes INDEXED BY state_nodes_by_cid WHERE chain = ?1 AND cid = ?2 LIMIT 1",
@@ -148,20 +151,32 @@ extension NodeStore {
         return nil
     }
 
-    /// The node `cid` of any of `chains`, in order, read on the store's read
-    /// connection: what every read by CID of state asks first.
-    /// One statement asks every chain and both tables: a CID fixes its
-    /// bytes, so any chain's copy is the one.
-    package nonisolated func stateNode(_ cid: String, chains: [ChainPath]) -> Data? {
-        if let held = Self.emptyState[cid] { return held }
-        guard !chains.isEmpty else { return nil }
-        let names = (0..<chains.count).map { "?\($0 + 2)" }.joined(separator: ", ")
-        var found: Data?
-        try? reads.forEach(
-            "SELECT node FROM state_nodes INDEXED BY state_nodes_by_cid WHERE cid = ?1 AND chain IN (\(names)) UNION ALL SELECT node FROM state_recent WHERE cid = ?1 AND chain IN (\(names)) LIMIT 1",
-            params: [Self.stateKey(cid)] + chains.map { .text($0.joined(separator: "/")) }
-        ) { found = $0.blob(0) }
+    /// The nodes of `cids` any of `chains` holds, read on the store's read
+    /// connection in one read transaction: what every read by CID of state
+    /// asks first. A CID fixes its bytes, so any chain's copy is the one.
+    /// One kept statement a table, run a chain at a time: an `IN` list of
+    /// chains made SQLite build and drop a temporary table on every read.
+    package nonisolated func stateNodes(_ cids: Set<String>, chains: [ChainPath]) -> [String: Data] {
+        var found: [String: Data] = [:]
+        var asked: [(cid: String, key: NodeSQLiteValue)] = []
+        for cid in cids {
+            if let held = Self.emptyState[cid] { found[cid] = held } else { asked.append((cid, Self.stateKey(cid))) }
+        }
+        guard !asked.isEmpty, !chains.isEmpty else { return found }
+        let names = chains.map { $0.joined(separator: "/") }
+        _ = try? reads.reading {
+            for (cid, key) in asked {
+                for chain in names {
+                    if let held = try Self.stateNode(key: key, chain: chain, in: reads) { found[cid] = held; break }
+                }
+            }
+        }
         return found
+    }
+
+    /// The node `cid` of any of `chains` (`stateNodes`).
+    package nonisolated func stateNode(_ cid: String, chains: [ChainPath]) -> Data? {
+        stateNodes([cid], chains: chains)[cid]
     }
 
     /// The block each chain's rows are the state of.

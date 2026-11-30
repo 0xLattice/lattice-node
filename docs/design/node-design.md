@@ -1105,9 +1105,9 @@ state and its marker together.
 
 | File | Holds | Settings |
 |---|---|---|
-| `state.db` (schema epoch 52) | facts (kept forever), accepted blocks, headers, child indexes, proofs, stream cursors, the local mempool journal, each hosted chain's state by position and its window's by hash (§4.9c), the weigh log id | WAL, `synchronous=FULL`; one writer, one reader; the store's actor on its own serial queue |
-| `volumes/<hash>.db` | one per hosted chain, named by the SHA-256 of its path: its content by hash (bodies, transactions, receipt sidecars, its rules) and its retention scopes; the root's also the constants, specs, policy modules, pins and the mempool's (VolumeBroker 10.3.6) | WAL, `synchronous=FULL` |
-| `volume-bundles.db` | a cache of which Volumes a block's bundle holds | WAL, `synchronous=NORMAL`; may be deleted |
+| `state.db` (schema epoch 55) | facts (kept forever), accepted blocks, headers, child indexes, proofs, stream cursors, the local mempool journal, each hosted chain's state by position and its window's by hash (§4.9c), the weigh log id | WAL, `synchronous=FULL`, a checkpoint every 10,000 pages; one writer, one reader; the store's actor on its own serial queue |
+| `blocks/<hash>.db` | one per hosted chain, named by the SHA-256 of its path: its block bodies (each block's Volumes: its own, its transactions', its receipt witness's), rows appended, one index by CID (`BlockStore`, §4.9d) | WAL, `synchronous=FULL`; one writer, one reader |
+| `volumes/node.db` | the node's own content by hash: constants, specs and policy modules, reads awaiting execution, operator pins, the mempool's; with retention scopes (VolumeBroker) | WAL, `synchronous=FULL` |
 
 A different schema epoch, genesis or set of tables means "wipe required".
 
@@ -1987,6 +1987,47 @@ outcome 7 asks; a `state.db` per chain is the lever if it grows further.
 each), before §4.9d (76476444) against stage 3.** CPU 2.98–3.02 → 2.76–2.77
 ms a block (−8%), written 72 → 25.8 KB a block, peak memory 138–139 → 119–120
 MiB, kept 85 → 63 MiB.
+
+**The checkpoint interval (measured on macOS, four-chain sync).** SQLite
+copies the log into `state.db` every 1,000 pages by default, and a page
+the steps change again and again (an index's, a table's tail) is copied at
+each. By interval, written in all and to `state.db` itself: 1,000 pages
+224 and 58 MiB; 4,000, 206 and 41; 10,000, 199 and 34; 30,000 never
+checkpointed in the run (not a saving, a deferral). `state.db` takes
+10,000 (about 40 MiB of log, kept at that size: disk 51 → 77 MiB), −11%
+written, CPU and wall unchanged. The block stores keep the default: their
+rows are written once, and a later copy only defers it.
+
+**Reads by CID (measured on macOS, four-chain sync, profiled).** Two
+causes of CPU in the reads every walk and execution makes first, before a
+peer is asked. A read of state named its chains as an `IN` list, and the
+block store's batch read its CIDs as one: SQLite built and dropped a
+temporary table for each list (on macOS, a page cache allocated and freed
+in the kernel each time). Each is now one kept statement run a key at a
+time, and a batch runs as one read transaction (`NodeSQLite.reading`), not
+one a statement. And a body walk now reads what its session already
+received, a bundled Volume taken as a request would take it (checked,
+credited), before probing the stores, where it missed. CPU 12.6–12.8 →
+12.25 s (−3 to −4%), wall 4.8 s; on eight chains, 32.8 → 31.9 s, with the
+checkpoint interval 587 → 515 MiB written (25.0 KB a block). Pinned Linux
+(CI, one CPU, four chains, three runs each, main 38138d57 against both
+changes): written 25.7–25.8 → 23.5–23.6 KB a block (−9%), disk 63 → 96
+MiB (the log kept), CPU 17.0–17.6 → 16.8–17.3 s, within the runs' spread:
+the reads' gain was mostly macOS's, whose page cache goes to the kernel at
+each temporary table and transaction.
+
+**What was looked at and not done.** The body walk is 19% of busy CPU,
+11% of it the reads above; the typed walk itself, about 8%, is how Lattice
+defines a block's content, and replacing it with a walk of links alone
+would follow links into state a body does not carry, so it stays. A
+`state.db` per chain, for the growth with chains hosted: with the
+checkpoint interval a block costs 11.7% more on eight chains than on four
+(22.4 → 25.0 KB), all of it in `state.db`'s log. Its chain-keyed tables
+and indexes already keep each chain's keys in a range of their own, so
+separate files would change little for them, and the CID-keyed ones
+(headers, child proofs) hold content chains share. Separate files would
+also give up the one atomic commit a step makes across chains (§4.9c),
+which SQLite's log does not span. Not done; the growth is recorded.
 
 ### 4.10 Workers and scheduling
 
