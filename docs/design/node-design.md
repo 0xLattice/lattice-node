@@ -1954,12 +1954,24 @@ block's rows name the rules its bundle serves. Written 539 → 279–281 MiB
 CPU 13.6–14.0 → 12.7 s, wall 5.4–5.6 → 5.1 s, disk 79 → 48 MiB. The target,
 30 KB a block, is missed by 5%. The largest table left is `accepted_blocks`
 (72 MiB): a block's row is touched by its weigh, its execution and its work
-in different commits, a page each; the block's status kept in the facts'
-own log, appended, is the next lever. Two findings on the way: a pin an
+in different commits, a page each. Two findings on the way: a pin an
 owner released was advanced away, which leaves what no scope names for the
 next start's sweep (the mempool's transactions); it is released now, which
 deletes it then. And the Nexus genesis is a block of the root chain's block
 store, seeded at boot, so its bundle is served with no walk.
+
+**Result, stage 3 (schema epoch 55, measured on macOS, two runs).** The
+updates were the cost: skipping them (a measurement, not a fix) took
+`accepted_blocks` from 72 to 17 MiB. Its rows are now appended with a rowid
+in the order blocks are weighed and found by a unique index on (chain,
+block): a block's validation and work come a few commits after its weigh
+and update a page that is near the tail and often already dirty. The table
+and its index together write 18 MiB, where the table alone wrote 72.
+Written 281 → 224 MiB (643 at the start of §4.9d: −65%), **25.2 KB a
+block: the target met**. CPU 12.7–12.8 s, wall 5.0 s, disk 51 MiB,
+unchanged. Moving the status into the facts' log, considered first, was
+not needed: the same rule as stage 1 (rows appended, one narrow index at
+the random key) was enough, with no new mechanism.
 
 ### 4.10 Workers and scheduling
 
@@ -2340,9 +2352,9 @@ compatibility or correctness.
 - Store chain history written once, in order, one record per block
   (§4.9d): done. Facts (the id index went, DAG-CBOR payloads), then bodies
   (a block store per chain, rows appended, one index by CID; the bundle
-  cache, the per-chain broker and the body scopes went): 72 → 31 KB
-  written a block. Next: a block's status in the facts' log, not an
-  updated row.
+  cache, the per-chain broker and the body scopes went), then the block
+  index appended by rowid: 72 → 25 KB written a block, the 30 KB target
+  met.
 
 *Exit:* a simpler storage model with measured benefits and a written recovery
 contract.
