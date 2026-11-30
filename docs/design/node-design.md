@@ -58,6 +58,7 @@
   - [4.9a Decision: receipt proofs travel with the child block](#49a-decision-receipt-proofs-travel-with-the-child-block)
   - [4.9b Storage: three requirements, one mechanism (Phase 4 analysis)](#49b-storage-three-requirements-one-mechanism-phase-4-analysis)
   - [4.9c Decision: current state by position, recent state by hash (Phase 4)](#49c-decision-current-state-by-position-recent-state-by-hash-phase-4)
+  - [4.9d Redesign: chain history written once, in order, one record per block](#49d-redesign-chain-history-written-once-in-order-one-record-per-block)
   - [4.10 Workers and scheduling](#410-workers-and-scheduling)
   - [4.11 Mempool and the operator's promises](#411-mempool-and-the-operators-promises)
   - [4.12 Representation: identifiers and wire format](#412-representation-identifiers-and-wire-format)
@@ -1747,6 +1748,156 @@ current state with a best-block marker, and undo data per block is its
 history. Erigon and Reth keep per-block changesets and prune by height,
 which is what `state_recent`'s height index does.
 
+### 4.9d Redesign: chain history written once, in order, one record per block
+
+**Why.** §4.9c made state cheap. Measured after it (macOS, four-chain
+sync, schema epoch 52, writes by table and index), the node writes 643
+MiB, 72 KB a block, to keep about 25 MiB of content:
+
+| What | Content kept | Written | Share | Per block, B-tree inserts at random keys |
+|---|---|---|---|---|
+| Block bodies in the chains' Volume stores | 7.8 MiB (27,576 entries in 9,398 Volumes) | ~260 MiB | 40% | ~8 per entry: `cas_data` and its key, `volume_entries` and two indexes, `volume_metadata`, `retained_roots` and two indexes; about 24 a block |
+| Facts and the block index in `state.db` | 9.4 MiB of facts (27,270, three a block, JSON, ~350 B each), 7.2 MiB of headers | ~300 MiB | 47% | the facts' id index (a JSON id, ~130 B, at a random key), `accepted_blocks`, `headers` and its key, `child_proofs` and its key, `proof_entries`: about 7 a block |
+| `volume-bundles.db`, a cache of each block's Volume roots | — | 67 MiB | 10% | 1 |
+| State (§4.9c) | 0.1 MiB current, ~0.3 MiB kept by hash | ~26 MiB | 4% | — |
+
+Everything but state is history: written once, never changed, read by
+block or by CID. It costs 25 times its size because each piece is its own
+row at a random key in a B-tree: each insert dirties about a page, written
+to the log and again at the checkpoint. That is the disease §4.9c cured for
+state, in the rest of the store. It serves outcome 7 (cost) and outcome 6
+(the body's bookkeeping is the last user of VolumeBroker's retention, and
+`volume-bundles.db` a second copy of what a block holds).
+
+**Target, proposed.** §1 sets no number for disk written. Proposed: at
+most 4 times the bytes kept, on the benchmark; today 25 times, 72 KB a
+block. The owner sets it; this design aims at it.
+
+**How others store history.**
+
+| Client | Bodies | Index | Lookups by hash | Notes |
+|---|---|---|---|---|
+| Bitcoin Core | appended to `blk*.dat` in arrival order; undo in `rev*.dat` | one block-index record a block (LevelDB), file and offset | block by hash; transactions only with `-txindex` | pruning deletes whole old files |
+| geth | recent in the key-value store; the freezer (ancient store) appends canonical blocks 90,000 deep to flat tables indexed by number | number → hash, hash → number | block by hash; transaction lookup index, which it also prunes | freezer files compressed (snappy) |
+| Reth, Erigon | static files (segments by block range) for headers, bodies, receipts; MDBX for the hot part | by number; segment offsets | hash → number tables, built in sorted batches (ETL) so their pages are written once | one transaction a stage |
+| This node | each Volume, and each entry, its own rows in a hash-keyed B-tree, plus retention scopes and a bundle cache | — | every entry by CID | 25× its content |
+
+Common to all: data that never changes is appended in the order it comes,
+keyed by number or position; the one index by hash a lookup needs is
+small; nothing is reference-counted; a block's parts are stored together,
+as one record or one place in a file.
+
+**What the protocol requires of it.** A Volume is the unit of publication
+and availability, and peers ask for one by its root CID
+(`volumeRequest`) or for a block's bundle (`volumeBundleRequest`); "node
+protocol messages never request arbitrary CID selections" (protocol.md,
+content exchange). Every byte served is checked by its receiver. Storage
+and retention are the node's (philosophy principle 6); one Volume stored
+implies no ownership of another (principle 2). Consensus bytes, the wire
+and what older peers receive do not change.
+
+**Decisions.**
+
+1. *A block's body is one record.* Each stored block's bundle (its own
+   Volume, its transactions', its receipt witness; its rules stay with the
+   chain) is one row of its chain's block store, keyed by a local sequence,
+   so rows append. The record holds each Volume with an offset table, so one
+   Volume or one entry is read without decoding the rest. A transaction two
+   blocks carry is in both records: each block owns its copy, and nothing
+   counts references (principle 2).
+2. *Index what the protocol names: Volume roots.* One index row per Volume
+   root (block, transaction, witness): `(root digest, sequence)`, not
+   unique, so two blocks' copies both answer. Not every entry: the
+   protocol asks by root, a peer's request is answered from the record, and
+   the node's own reads of a body go through its block (execution and
+   `ReadCache` already read bodies by block). That is about one index row
+   a Volume against about eight an entry. A read of an entry with no root
+   and no block misses and goes to peers. The gate below measures it; if
+   any hot path does that, every entry gets its index row, still one row
+   against eight.
+3. *The bundle cache goes.* The record is the bundle. A peer's bundle
+   request reads one row.
+4. *Facts: one block record and an append-only log, in binary.* Per chain,
+   a block record keyed by the block's digest holds what is per block
+   today across `accepted_blocks`, `headers` and the facts' id index: its
+   header bytes, parent, height, status (weighed, executed, excluded) and
+   which facts it holds. The facts themselves stay an ordered log, keyed
+   `(chain, seq, ord)` so they append, and restore reads them in order
+   through the same reducer (spec §9.3). A fact is deduplicated through its
+   block record, not a second index by a JSON id. Facts, headers and
+   records are encoded in DAG-CBOR (the codec the node already links), not
+   JSON. Credited child proofs keep their own table, keyed by digest.
+5. *Retention by row.* `blockBodies: none` deletes a block's record and its
+   root rows; nothing else is retained or released for bodies. The body
+   scopes, the reads scope and their sweeps go. VolumeBroker keeps what is
+   the node's and rarely written: constants, specs and policy modules,
+   pins and the mempool's journal.
+6. *Write order unchanged.* Content first, then facts (§4.7, the Bitcoin
+   order across two files, §4.9b's gate decision): a step's new bodies
+   commit in their chain's block store, then the step's facts and state in
+   one `state.db` transaction. A crash between leaves a record no fact
+   names, and a start deletes records above the facts' last block, as
+   Bitcoin's block files hold blocks its index never recorded.
+7. *SQLite stays.* The rows above append, so a B-tree costs about what a
+   flat file would, except that body bytes are written twice (log, then
+   checkpoint). Flat, append-only segment files (Bitcoin's, geth's
+   freezer, Reth's static files) are the named next step if body bytes
+   become the main share of what is written; they bring a file format,
+   torn-tail recovery and segment pruning, so they wait for that
+   measurement.
+
+**Not adopted, and why.** An LSM engine (Pebble, RocksDB): it absorbs
+random writes, but the cure is to stop writing at random keys; SQLite
+stays until a measured miss (§4.8). Buffering state and history in memory
+and flushing in batches (geth's diff layers, Bitcoin's coins cache):
+reverted in #156, and comes back only through the design gate. History
+expiry, statelessness and Verkle trees: protocol changes. Snap sync instead
+of executing from genesis: a bootstrap question, apart from this one.
+
+**Expected cost** (estimated, to be measured). Per block, random-key B-tree
+inserts fall from about 32 (24 for the body, 7 for facts, 1 for the
+bundle) to about 3 (one root row per Volume, about one a block here; one
+block record; a child proof where there is one); the rest append. Writes
+should fall from 72 KB a block to roughly 15–25 KB, near the proposed
+target, with the body bytes' second write (log and checkpoint) the
+largest share left. CPU should fall where SQLite and VolumeBroker's
+bookkeeping show in the profile; the larger CPU costs (Swift's generic
+metadata lookups, hashing of text CIDs, CID decoding) are the identifier
+work (§4.12), not this.
+
+**Risks.**
+
+- *An entry read with no root and no block* (decision 2): measured with
+  the read tally (`TALLY=1`), which counts every read by CID by source; the
+  fallback is an index row per entry.
+- *One row per block for large blocks.* A record of several MiB is read
+  whole only for a bundle; a single Volume is read through the offset table.
+  SQLite stores it in overflow pages; measured with a bench of large blocks
+  before that is called solved.
+- *Two copies of a transaction two blocks carry.* Bounded by the blocks
+  kept; on `blockBodies: none` one block.
+- *Fact restore order.* The log keeps its order and its reducer; only its
+  encoding and dedup change. Restore is tested against the same facts
+  before and after.
+
+**Plan.** Each stage is one change with one wipe, measured on the
+four-chain bench (writes by table, CPU, wall), with the stage's tests
+stating what an operator or peer observes.
+
+1. *Facts* (the largest share, 47%, and node-only): the block record, the
+   binary log, dedup through the record; `accepted_blocks`, `headers` and
+   the id index go. Gate: facts' writes at least halved; restore and the
+   two-version run unchanged.
+2. *Bodies* (40% and 10%): the block store's records and root index;
+   bodies read by block; serving and bundles from the record; retention by
+   row; `volume-bundles.db` and the body scopes go. Gate: the read tally
+   shows no entry read missing locally that the old store answered; a
+   peer on the previous release syncs from this node and this node from it;
+   body writes within the target.
+3. *What follows*: a bench with a large state and large blocks; flat
+   segment files only if body bytes then dominate; the identifier work for
+   CPU.
+
 ### 4.10 Workers and scheduling
 
 **What.** `max(1, processors − 1)` workers; three queues served strictly in
@@ -2123,6 +2274,11 @@ compatibility or correctness.
   unused; then the cutover with one wipe, the counts deleted in the same
   change; then the docs and what the profile asks of Lattice and
   VolumeBroker.
+- Store chain history written once, in order, one record per block
+  (§4.9d): facts first (a block record and a binary, append-only log),
+  then bodies (one record per block, indexed by Volume root; the bundle
+  cache and body scopes go). Target proposed: disk written at most 4
+  times the bytes kept on the benchmark, against 25 now.
 
 *Exit:* a simpler storage model with measured benefits and a written recovery
 contract.
