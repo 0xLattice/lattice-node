@@ -166,17 +166,13 @@ package final class BlockStore: Sendable {
         return found
     }
 
-    /// One query a batch of up to 500.
+    /// Each by the one kept statement: an `IN` list made SQLite compile a
+    /// statement and build a temporary table on every batch.
     package func fetchDataLocal(cids: Set<String>) async -> [String: Data] {
         var found: [String: Data] = [:]
-        let all = Array(cids)
-        for start in stride(from: 0, to: all.count, by: 500) {
-            let chunk = all[start..<min(start + 500, all.count)]
-            let marks = (1...chunk.count).map { "?\($0)" }.joined(separator: ", ")
-            try? reader.forEach(
-                "SELECT cid, bytes FROM content WHERE cid IN (\(marks))", params: chunk.map(Self.key)
-            ) { row in
-                if let cid = Self.cid(row.value(0)), let bytes = row.blob(1) { found[cid] = bytes }
+        for cid in cids {
+            try? reader.forEach("SELECT bytes FROM content WHERE cid = ?1 LIMIT 1", params: [Self.key(cid)]) { row in
+                found[cid] = row.blob(0)
             }
         }
         return found
