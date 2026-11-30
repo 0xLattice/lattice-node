@@ -472,7 +472,8 @@ final class StateWindowTests: XCTestCase {
     /// 2 that followed one producer's 4 blocks moves to another's 7 from
     /// genesis. The fork is below what it kept, so what it lacks of the new
     /// tip's state is read from the peer: it ends holding that chain's whole
-    /// current state, and, a window later, none of the shorter chain's.
+    /// current state, and, a window past the move, none of the shorter
+    /// chain's.
     func testAReorgDeeperThanTheWindowResyncs() async throws {
         let (first, second): (Key, Key) = (CryptoUtils.generateKeyPair(), CryptoUtils.generateKeyPair())
         let (shorter, shorterRuntime, abandoned) = try await produce(0xde, paying: first, 4)
@@ -496,8 +497,14 @@ final class StateWindowTests: XCTestCase {
         )
         let (runtime, storage) = try await start(node)
         try await eventually("the node moves to the longer chain") { runtime.published.value?.actOnTip == adopted[6] }
+        // What the move replaced is kept a window past the height it moved
+        // at, which is anywhere up to 7 as the blocks come: a window on.
+        let paid = MiningTemplateRequest(recipients: [MiningRecipient(chainPath: ["Nexus"], address: address(second))])
+        var tip = adopted[6]
+        for _ in 0..<2 { tip = try BlockHeader(node: try await longerRuntime.mineBlock(paid)).rawCID }
+        try await eventually("the node follows the longer chain") { runtime.published.value?.actOnTip == tip }
         try await eventually("the state is its tip's", passes: runtime) {
-            try await self.settled(storage, at: adopted[6], window: 2)
+            try await self.settled(storage, at: tip, window: 2)
         }
         await runtime.stop()
         await longerRuntime.stop()
