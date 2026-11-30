@@ -77,8 +77,11 @@ extension NodeStorage {
                 )
             ) { session in
                 // Read into memory, never into the store: what a peer sent is
-                // stored once the block's execution has found it valid.
+                // stored once the block's execution has found it valid. What
+                // the session already received first: once the bundle is in,
+                // the body's entries are there and in no store.
                 let fetcher = CoalescingFetcher(CompositeContentSource([
+                    session.received,
                     ReadTally.wrap("store", stores.reads(.chain(hosts?.path ?? stores.rootPath))), ReadTally.wrap("peers", session),
                 ]))
                 let walked = NodeImportStorage(storage: nil, keepsVolumes: true)

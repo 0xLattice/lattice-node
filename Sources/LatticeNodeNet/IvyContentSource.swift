@@ -439,6 +439,16 @@ public struct IvyRootContentSource: Sendable {
 
         public var attribution: Attribution { context.trace.snapshot() }
 
+        /// What peers already sent this session, asking nobody: read before
+        /// this node's stores, so content a bundle brought is not first
+        /// looked for, and missed, in every store.
+        package var received: some ContentSource { Received(context: context) }
+
+        private struct Received: ContentSource {
+            let context: Context
+            func fetch(_ cids: Set<String>) async -> [String: Data] { await context.cached(cids) }
+        }
+
         /// The session's task was cancelled (`Context.cancel`).
         fileprivate func cancel() {
             context.cancel()
