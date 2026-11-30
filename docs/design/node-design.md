@@ -1774,12 +1774,15 @@ outcome 7 (cost), and outcome 6: the body's bookkeeping is the last user of
 VolumeBroker's retention, and `volume-bundles.db` is a second copy of what
 a block holds.
 
-**First measurement, then the target.** The model above is not yet
-measured: blocks per commit, pages per commit by B-tree, and the
-checkpoint's share on the bench. Stage 0 below measures them, and the
-target is set from the floor they give (§1 sets no number for disk
-written). For reference, 4 times the bytes kept would be about 11 KB a
-block; state alone, after §4.9c, is 2.8 KB a block.
+**Measured (stage 0), and the target.** On the bench a step commits
+about 26 blocks: `state.db` 343 commits for 9,086 blocks, about 600 KB
+(150 pages) a commit, each chain's Volume store about 100. With commits
+that large, a table's random keys cost a page each almost one for one,
+and a row appended in key order shares its page with its neighbours:
+pages track random inserts, not bytes. The single largest item is the
+facts' id index, 97 MiB (15%). **Target: at most 30 KB written a block on
+the four-chain bench**, against 72 (about 10 times the bytes kept, against
+25); the rest waits on the large-block bench and segment files.
 
 **How others store history.**
 
@@ -1922,6 +1925,19 @@ operator or peer observes.
 3. *What follows*: a large-state and large-block bench; flat segment
    files or the block node from `headers` only if body bytes then
    dominate; the identifier work for CPU.
+
+**Result, stage 1 (schema epoch 53, measured on macOS).** The id index
+went, facts are DAG-CBOR, and a fact is known held through its block's
+`accepted_blocks` row (the block fact's place, executed, excluded, the
+digests of the work held). Written 643 → 539 MiB (−16%), `state.db` 326 →
+224 MiB; the facts' own writes (log, id index, `accepted_blocks`) 219 →
+112 MiB, the gate met. CPU and wall unchanged. One part was tried and
+undone: the evidence tables (`headers`, `child_indexes`, `child_proofs`,
+`proof_entries`) stored by CID with no rowid wrote four times as much
+(headers 38 → 163 MiB): rows of about 800 bytes at random keys split a
+page each insert, where a rowid table appends them and only its narrow
+CID index is random. That is this design's rule measured, and stage 2's
+shape: Volume rows appended by rowid, one narrow index by entry.
 
 ### 4.10 Workers and scheduling
 
