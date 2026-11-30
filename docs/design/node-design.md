@@ -1937,7 +1937,12 @@ undone: the evidence tables (`headers`, `child_indexes`, `child_proofs`,
 (headers 38 → 163 MiB): rows of about 800 bytes at random keys split a
 page each insert, where a rowid table appends them and only its narrow
 CID index is random. That is this design's rule measured, and stage 2's
-shape: Volume rows appended by rowid, one narrow index by entry.
+shape: Volume rows appended by rowid, one narrow index by entry. Staging now holds the core to one
+rule it already keeps: a level states a block's block fact before any
+other fact of that block (Lattice's `admissionFacts`, `exclusionFacts` and
+`addWork` each check the block is held); a fact of a block the level never
+weighed is refused as corrupt and stops the node, where it used to
+append.
 
 ### 4.10 Workers and scheduling
 

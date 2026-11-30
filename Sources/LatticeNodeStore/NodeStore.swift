@@ -12,7 +12,7 @@ package enum NodeStoreError: Error, Equatable, LocalizedError {
     /// A column of one row could not be read as the type its table declares
     /// for it (missing, NULL where required, wrong storage class, or outside
     /// the accessor's domain). Semantic corruption (index and batch disagree,
-    /// a JSON payload fails to decode, an attachment is missing) stays
+    /// a fact's payload fails to decode, an attachment is missing) stays
     /// `corrupt`.
     case malformedRow(table: String, column: String)
 

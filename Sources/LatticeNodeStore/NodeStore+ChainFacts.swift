@@ -158,7 +158,8 @@ extension NodeStore {
                     "SELECT payload FROM admission_facts WHERE chain_path = ?1 AND seq = ?2 AND ord = ?3",
                     params: [.text(path), .int(try held.admissionSequence), .int(try held.factOrdinal)]
                 )
-                guard let stated, try stated.payload == payload else { throw NodeStoreError.conflictingImportFact }
+                guard let stated else { throw NodeStoreError.corrupt("a block's row names a fact the log lacks") }
+                guard try stated.payload == payload else { throw NodeStoreError.conflictingImportFact }
                 return false
             }
             try append(payload, at: path, seq: seq, ord: ord, in: database)
