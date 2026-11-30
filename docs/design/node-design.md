@@ -2009,7 +2009,12 @@ one a statement. And a body walk now reads what its session already
 received, a bundled Volume taken as a request would take it (checked,
 credited), before probing the stores, where it missed. CPU 12.6–12.8 →
 12.25 s (−3 to −4%), wall 4.8 s; on eight chains, 32.8 → 31.9 s, with the
-checkpoint interval 587 → 515 MiB written (25.0 KB a block).
+checkpoint interval 587 → 515 MiB written (25.0 KB a block). Pinned Linux
+(CI, one CPU, four chains, three runs each, main 38138d57 against both
+changes): written 25.7–25.8 → 23.5–23.6 KB a block (−9%), disk 63 → 96
+MiB (the log kept), CPU 17.0–17.6 → 16.8–17.3 s, within the runs' spread:
+the reads' gain was mostly macOS's, whose page cache goes to the kernel at
+each temporary table and transaction.
 
 **What was looked at and not done.** The body walk is 19% of busy CPU,
 11% of it the reads above; the typed walk itself, about 8%, is how Lattice
