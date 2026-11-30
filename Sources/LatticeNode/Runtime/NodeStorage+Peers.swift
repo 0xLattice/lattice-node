@@ -164,12 +164,11 @@ extension NodeStorage {
         let hosts = ChainHosts.of(path, nexusGenesisCID: configuration.nexusGenesisCID)
         var places: [String: Int] = [:]
         try await walkState(tip.root, into: &places) { batch in
-            var missing: Set<String> = []
             // The chain's own state, as the move reads it: a node another
             // chain holds is read (from that chain, as it may) and kept for
             // this one.
-            for header in batch where store.stateNode(header.rawCID, chains: [path]) == nil { missing.insert(header.rawCID) }
-            let read = missing
+            let asked = Set(batch.map(\.rawCID))
+            let read = asked.subtracting(store.stateNodes(asked, chains: [path]).keys)
             return try await remote.withRootTracing(tip.root, bundle: false, hosts: hosts) { session in
                 let fetcher = readersReads(through: session, .chain(path))
                 let resolved = try await withThrowingTaskGroup(of: (any Header).self) { group in

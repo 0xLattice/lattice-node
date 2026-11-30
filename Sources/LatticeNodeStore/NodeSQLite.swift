@@ -158,6 +158,17 @@ package final class NodeSQLite: @unchecked Sendable {
         }
     }
 
+    /// `body`'s reads as one read transaction, the connection held for it:
+    /// one snapshot and one begin and end for a batch of lookups, not one
+    /// a statement.
+    package func reading<T>(_ body: () throws -> T) throws -> T {
+        statementLock.lock()
+        defer { statementLock.unlock() }
+        try execute("BEGIN")
+        defer { _ = try? execute("COMMIT") }
+        return try body()
+    }
+
     package func transaction<T>(_ body: () throws -> T) throws -> T {
         try execute("BEGIN IMMEDIATE")
         do {
