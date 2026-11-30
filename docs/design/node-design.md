@@ -1973,6 +1973,16 @@ unchanged. Moving the status into the facts' log, considered first, was
 not needed: the same rule as stage 1 (rows appended, one narrow index at
 the random key) was enough, with no new mechanism.
 
+**Eight chains (Nexus, Alpha, six leaves; 21,078 blocks; macOS, two runs
+each), before §4.9d (76476444) against stage 3.** Written 1,654–1,659 →
+587 MiB (−65%), 78.6 → 28.5 KB a block; CPU 35.2–35.6 → 32.8 s, wall
+15.3–15.5 → 13.8 s, peak memory 277 → 243–246 MiB, disk 179–181 → 122 MiB.
+A block costs about 13% more written on eight chains than on four (25.2
+KB), against 9% before: the facts and the block index are one `state.db`
+for every chain, so its random keys spread over more pages as chains are
+added. Still under the target, but not flat with the chains hosted, which
+outcome 7 asks; a `state.db` per chain is the lever if it grows further.
+
 ### 4.10 Workers and scheduling
 
 **What.** `max(1, processors − 1)` workers; three queues served strictly in
