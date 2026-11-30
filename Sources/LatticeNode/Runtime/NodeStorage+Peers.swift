@@ -162,11 +162,13 @@ extension NodeStorage {
     /// read from here.
     nonisolated func fillState(_ tip: StateTip, at path: ChainPath, remote: IvyRootContentSource) async throws {
         let hosts = ChainHosts.of(path, nexusGenesisCID: configuration.nexusGenesisCID)
-        let local = stores.reads(.chain(path))
         var places: [String: Int] = [:]
         try await walkState(tip.root, into: &places) { batch in
             var missing: Set<String> = []
-            for header in batch where await local.fetchDataLocal(cid: header.rawCID) == nil { missing.insert(header.rawCID) }
+            // The chain's own state, as the move reads it: a node another
+            // chain holds is read (from that chain, as it may) and kept for
+            // this one.
+            for header in batch where store.stateNode(header.rawCID, chains: [path]) == nil { missing.insert(header.rawCID) }
             let read = missing
             return try await remote.withRootTracing(tip.root, bundle: false, hosts: hosts) { session in
                 let fetcher = readersReads(through: session, .chain(path))
@@ -177,7 +179,7 @@ extension NodeStorage {
                 let nodes = resolved.filter { read.contains($0.rawCID) }.compactMap { header -> (cid: String, bytes: Data)? in
                     Self.encoded(header).map { (header.rawCID, $0) }
                 }
-                if !nodes.isEmpty { try await store.keepStateNodes(nodes, at: path, height: tip.height) }
+                if !nodes.isEmpty { try await store.keepStateNodes(nodes, at: path) }
                 return Dictionary(resolved.map { ($0.rawCID, Self.children(of: $0)) }) { first, _ in first }
             }.value
         }

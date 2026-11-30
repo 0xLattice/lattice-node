@@ -1596,8 +1596,10 @@ every node of every state of the act-on chain within the window, and of
 every branch whose fork point is within it, is readable by CID throughout,
 whatever snapshot a reader holds. A node kept by hash is tagged with the
 height after the last state of the rows' chain that held it (a branch's
-own nodes with the height after their block's), and goes once that is a
-window below the tip, never while the rows are short of their tip. A peer's `volumeRequest` for a state node
+own nodes with the height after their block's; what a jump past states the
+rows never held replaces, at least the tip's), and goes once that is a
+window below the tip. What a fill read is tagged apart, so no prune
+reaches it, until the move that reaches the tip tags it as the tip's. A peer's `volumeRequest` for a state node
 gets the one-entry Volume it expects, built from the row. State proofs, the
 explorer and receipt sidecars read the same way.
 

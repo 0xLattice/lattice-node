@@ -29,7 +29,7 @@ final class StateStoreTests: XCTestCase {
         let empty = try XCTUnwrap(LatticeState.emptyHeader.node)
         let state = try LatticeStateHeader(node: empty.set(properties: ["generalState": general]))
         let root = try XCTUnwrap(state.node?.toData())
-        try await store.keepStateNodes([(state.rawCID, root)], at: nexus, height: 10)
+        try await store.keepStateNodes([(state.rawCID, root)], at: nexus)
         // The rows move towards it, a window of one, from far above: the
         // trie below the root is still missing.
         for height in UInt64(11)...20 {
@@ -44,7 +44,7 @@ final class StateStoreTests: XCTestCase {
         // The rest arrives; the next move reaches the tip.
         var nodes: [(cid: String, bytes: Data)] = []
         for node in try StatePaths.loadedNodes(of: general) { nodes.append(node) }
-        try await store.keepStateNodes(nodes, at: nexus, height: 20)
+        try await store.keepStateNodes(nodes, at: nexus)
         let behind = try await store.stageNodeFacts([NodeFactBatch(
             path: nexus, facts: [],
             state: StateStep(tip: StateTip(block: "b21", height: 21, root: state.rawCID), window: 1), cursors: [:]

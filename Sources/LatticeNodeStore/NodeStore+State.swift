@@ -163,13 +163,17 @@ extension NodeStore {
         return tips
     }
 
+    /// The tag of what a fill read: no prune reaches it, and the move that
+    /// reaches the tip tags it as the tip's.
+    static let filling = UInt64(Int64.max)
+
     /// Nodes read from peers for a move short of them (a state below the
-    /// window, a row lost) to a tip at `height`, kept by hash so the next
-    /// move finds them.
-    package func keepStateNodes(_ nodes: [(cid: String, bytes: Data)], at chain: ChainPath, height: UInt64) throws {
+    /// window, a row lost), kept by hash so the move that reaches the tip
+    /// finds them, however far the tip moves meanwhile.
+    package func keepStateNodes(_ nodes: [(cid: String, bytes: Data)], at chain: ChainPath) throws {
         let chain = chain.joined(separator: "/")
         try database.transaction {
-            try Self.keepRecent(nodes, chain: chain, height: height + 1, in: database)
+            try Self.keepRecent(nodes, chain: chain, height: Self.filling, in: database)
         }
     }
 
@@ -211,16 +215,25 @@ extension NodeStore {
             }
         }
         guard let tip = step.tip else { return true }
+        var reached = true
         if root != tip.root || block != tip.block {
             do {
                 // Another block of the same state moves the marker alone.
                 let changes = root == tip.root ? [] : try StatePaths.move(rows, to: LatticeStateHeader(rawCID: tip.root), source: source)
-                try apply(changes, at: chain, tip: tip, replacedAt: (height ?? tip.height) + 1, in: database)
+                // A jump past states the rows never held (a reorganisation,
+                // a catch-up): what it replaces may be held by any of them,
+                // up to the one below the tip.
+                try apply(changes, at: chain, tip: tip, replacedAt: max((height ?? tip.height) + 1, tip.height), in: database)
             } catch StatePaths.Failure.missing(_) {
-                // Nothing kept by hash goes while the rows are short of
-                // their tip: a fill's nodes wait for the move that reads them.
-                return false
+                reached = false
             }
+        }
+        // What a fill read is the tip's now, and goes as the tip's state does.
+        if reached {
+            try database.execute(
+                "UPDATE state_recent SET height = ?3 WHERE chain = ?1 AND height = ?2",
+                params: [.text(chain), .int(Int64(clamping: filling)), .int(Int64(clamping: tip.height + 1))]
+            )
         }
         // The window counts the tip: its states are the tip's and the
         // `window - 1` below it, so a node tagged at or below
@@ -231,7 +244,7 @@ extension NodeStore {
                 params: [.text(chain), .int(Int64(clamping: tip.height + 2 - window))]
             )
         }
-        return true
+        return reached
     }
 
     /// `changes` applied to `chain`'s rows, moving them to `tip`: each row
