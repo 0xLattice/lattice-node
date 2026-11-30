@@ -75,4 +75,16 @@ final class BlockStoreTests: XCTestCase {
             }
         }
     }
+
+    /// A batch read returns every entry held, whichever block holds it,
+    /// and nothing for an entry no block holds.
+    func testABatchReadReturnsWhatIsHeldAndOnlyThat() async throws {
+        let store = try store()
+        try store.store([
+            BlockStore.Block(cid: "a", volumes: [Self.volume("a", ["a1"])]),
+            BlockStore.Block(cid: "b", volumes: [Self.volume("b", ["b1", "b2"])]),
+        ])
+        let found = await store.fetchDataLocal(cids: ["a1", "b", "b2", "missing"])
+        XCTAssertEqual(found, ["a1": Data("a1".utf8), "b": Data("b".utf8), "b2": Data("b2".utf8)])
+    }
 }

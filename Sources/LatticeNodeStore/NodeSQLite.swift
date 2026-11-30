@@ -160,10 +160,11 @@ package final class NodeSQLite: @unchecked Sendable {
 
     /// `body`'s reads as one read transaction, the connection held for it:
     /// one snapshot and one begin and end for a batch of lookups, not one
-    /// a statement.
+    /// a statement. Inside a transaction already open, `body` joins it.
     package func reading<T>(_ body: () throws -> T) throws -> T {
         statementLock.lock()
         defer { statementLock.unlock() }
+        guard sqlite3_get_autocommit(handle) != 0 else { return try body() }
         try execute("BEGIN")
         defer { _ = try? execute("COMMIT") }
         return try body()
