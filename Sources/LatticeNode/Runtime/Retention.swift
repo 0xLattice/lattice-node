@@ -1,15 +1,20 @@
 import LatticeNodeCore
+import LatticeNodeNet
+import LatticeNodeStore
 
 extension NodeRuntime {
     /// The loop's side of retention: what it lets go of as each level's tip
-    /// moves (bodies beyond the working set, executed blocks' reads, state
-    /// below the window), through the state scheme (`StateBackend`) for
-    /// state. The counts the state waits on are `Counts`, which the loop
-    /// passes in. The store holds what is kept; this holds only where the
-    /// loop last left each chain. Only the loop touches it.
+    /// moves (bodies beyond the working set, executed blocks' reads), and
+    /// where each chain's state rows go: its act-on tip, with each step's
+    /// facts (`NodeStore+State`, node design §4.9c). A move short of a node
+    /// this node lacks is filled from peers off the loop, one chain at a
+    /// time (`fillState`). The store holds what is kept; this holds only
+    /// where the loop last left each chain. Only the loop touches it.
     struct Retention: Sendable {
         let storage: NodeStorage
         let state: StateBackend
+        let remote: IvyRootContentSource
+        let inputs: Inputs
         /// Blocks whose execution this step journaled, and each level's
         /// tip as of the last step: what the working set compares to let
         /// go of a body when the operator keeps none beyond it.
@@ -17,11 +22,16 @@ extension NodeRuntime {
         /// Blocks this step found invalid, whose bodies go after its effects.
         var excludedThisStep: [BodyKey] = []
         var bodyTips: [ChainPath: String] = [:]
-        /// Each level's tip the kept state was last moved to, or held back
-        /// at (none: move it at the next settle), and the blocks executed or
-        /// found invalid this step, whose reads go after it.
+        /// Each level's act-on tip its state rows were last sent to (none:
+        /// send it at the next step), and the blocks executed or found
+        /// invalid this step, whose reads go after it.
         var stateTips: [ChainPath: String] = [:]
         var readsDone: [BodyKey] = []
+        /// A fill of a chain's state from peers, at most one a chain, and
+        /// the chains whose last fill failed (for want of a peer, most
+        /// likely): filled again when a session is ready or at maintenance.
+        var fills: [ChainPath: Task<Void, Never>] = [:]
+        var waiting: Set<ChainPath> = []
 
         /// The chains the operator's configuration hosts, a level that did
         /// not start among them: none of their data is let go of.
@@ -30,9 +40,11 @@ extension NodeRuntime {
         /// running job is of a chain not configured.
         var releasing = false
 
-        init(storage: NodeStorage, state: StateBackend, configured: Set<ChainPath>) {
+        init(storage: NodeStorage, state: StateBackend, remote: IvyRootContentSource, inputs: Inputs, configured: Set<ChainPath>) {
             self.storage = storage
             self.state = state
+            self.remote = remote
+            self.inputs = inputs
             self.configured = configured
         }
 
@@ -52,16 +64,16 @@ extension NodeRuntime {
         }
 
         /// A start, before any step: what a run before left is let go of,
-        /// the counts found are checked, and the state settled.
-        mutating func start(_ levels: [ChainPath: ChainCore], counts: inout Counts) async {
+        /// and each chain's rows sent to its act-on tip.
+        mutating func start(_ levels: [ChainPath: ChainCore]) async {
             // What a chain the configuration does not host left goes first.
             await storage.letGoOfChains(except: configured)
             // With no bodies kept beyond the working set, a start lets go
             // of the ones a run that kept them left, before any step.
             for (path, level) in levels { bodyTips[path] = level.snapshot.actOnTip }
             await storage.letGoOfBodies(except: bodyTips)
-            counts.start(await state.start(tips: levels.mapValues(\.snapshot.actOnHeight)))
-            await settleState(levels, counts: &counts)
+            await state.letGoOfReads()
+            await settleState(levels)
         }
 
         /// A step's batch is durable: its executed and excluded blocks.
@@ -85,33 +97,79 @@ extension NodeRuntime {
             }
         }
 
-        /// What an executed block read goes once the kept state holds
-        /// what of it the tip's state holds: its execution's window
-        /// until the counts reach it.
+        /// What an executed block, or one found invalid, read goes after
+        /// the step.
         mutating func releaseReads() async {
             for key in readsDone { await state.releaseReads(key.cid, at: key.path) }
             readsDone.removeAll()
         }
 
-        /// The chain at `path` settles at the next settle, whatever its tip.
-        mutating func resettle(_ path: ChainPath) {
-            stateTips[path] = nil
-        }
-
         /// A level the operator no longer hosts. What it kept goes with its
-        /// chain's data, once no job of it runs (`release`); the repair of
-        /// its counts stops with `Counts.unhost`.
-        mutating func unhost(_ path: ChainPath) {
+        /// chain's data, once no job of it runs (`release`); a fill of its
+        /// state stops.
+        mutating func unhost(_ path: ChainPath) async {
             stateTips[path] = nil
+            waiting.remove(path)
+            // None writes after the chain's data is let go of.
+            if let fill = fills.removeValue(forKey: path) {
+                fill.cancel()
+                await fill.value
+            }
         }
 
-        /// A maintenance pass: on `recent`, counts behind their tip are
-        /// settled again, then those that moved are checked.
-        mutating func maintain(_ levels: [ChainPath: ChainCore], counts: inout Counts) async {
-            guard state.counts else { return }
-            for path in counts.behind(levels) { stateTips[path] = nil }
-            await settleState(levels, counts: &counts)
-            counts.auditMoved()
+        /// A session became ready, or a maintenance pass: the chains whose
+        /// last fill failed are filled again.
+        mutating func retryFills(_ levels: [ChainPath: ChainCore]) {
+            for path in waiting.sorted(by: { $0.joined(separator: "/") < $1.joined(separator: "/") }) {
+                waiting.remove(path)
+                stateTips[path] = nil
+            }
+        }
+
+        /// A fill of the chain at `path` ended: its rows are sent to its tip
+        /// again at the next settle, or, when it failed, after a retry.
+        mutating func filled(_ path: ChainPath, ok: Bool) {
+            fills[path] = nil
+            if ok { stateTips[path] = nil } else { waiting.insert(path) }
+        }
+
+        /// The act-on tips of `levels` the rows were not sent to yet, each
+        /// marked sent: a persist moves the rows there with its facts.
+        mutating func tips(_ levels: [ChainPath: ChainCore]) -> [ChainPath: StateTip] {
+            var tips: [ChainPath: StateTip] = [:]
+            for (path, level) in levels where stateTips[path] != level.snapshot.actOnTip {
+                let block = level.snapshot.actOnTip
+                guard !block.isEmpty, let header = level.tree.headerSnapshot(of: block) else { continue }
+                stateTips[path] = block
+                tips[path] = StateTip(block: block, height: level.snapshot.actOnHeight, root: header.postStateCID)
+            }
+            return tips
+        }
+
+        /// The chains whose rows a persist could not move to `tips` for a
+        /// node this node lacks: each is filled from peers off the loop.
+        mutating func behind(_ paths: [ChainPath], tips: [ChainPath: StateTip]) {
+            for path in paths {
+                guard let tip = tips[path], fills[path] == nil else { continue }
+                SyncTrace.log(chain: path, "state rows short of \(tip.block): filling from peers")
+                let (storage, remote, inputs) = (storage, remote, inputs)
+                fills[path] = Task {
+                    var ok = true
+                    do {
+                        try await storage.fillState(tip, at: path, remote: remote)
+                    } catch {
+                        SyncTrace.log(chain: path, "state fill failed: \(error)")
+                        ok = false
+                    }
+                    inputs.yield(.stateFilled(path, ok: ok))
+                }
+            }
+        }
+
+        mutating func stop() async {
+            for task in fills.values { task.cancel() }
+            for task in fills.values { await task.value }
+            fills = [:]
         }
 
         /// The bodies of the blocks this step found invalid go. Then the
@@ -136,26 +194,20 @@ extension NodeRuntime {
             }
         }
 
-        /// With a state window: as each level's tip moves, its counts move
-        /// with it on `recent`, then what executions stored more than a
-        /// window below it goes; on `recent` only once the counts reached
-        /// the tip, so the windows hold what the blocks the counts have not
-        /// reached created. A tip that climbed from the counts' own by less
-        /// than a window holds them back, unless a settle was asked for
-        /// (`stateTips` lost the chain: a start, a repair that ended, a
-        /// maintenance pass): a commit of each per window of blocks, not per
-        /// block, with at most two windows of executions held while the
-        /// counts follow the tip.
-        mutating func settleState(_ levels: [ChainPath: ChainCore], counts: inout Counts) async {
-            guard !state.keepsAll else { return }
-            for (path, level) in levels where stateTips[path] != level.snapshot.actOnTip {
-                let asked = stateTips[path] == nil
-                stateTips[path] = level.snapshot.actOnTip
-                if !asked, counts.climbedLessThanAWindow(level, at: path) { continue }
-                guard !level.snapshot.actOnTip.isEmpty,
-                      await counts.settle(at: path, tip: level.snapshot.actOnTip)
-                else { continue }
-                await state.letGo(at: path, below: level.snapshot.actOnHeight)
+        /// After a step's effects: the levels whose act-on tip moved with no
+        /// persist to carry it (a step that only chose another executed
+        /// branch, a start, a fill that ended) send their rows there in a
+        /// transaction of their own.
+        mutating func settleState(_ levels: [ChainPath: ChainCore]) async {
+            let tips = tips(levels)
+            guard !tips.isEmpty else { return }
+            do {
+                behind(try await storage.persistNodeBatch(NodeBatch(), tips: tips, logID: ""), tips: tips)
+            } catch {
+                // Facts are not at stake: the rows stay where they were, and
+                // are sent again at the next settle.
+                for path in tips.keys { stateTips[path] = nil }
+                SyncTrace.log(chain: tips.keys.first ?? [], "state rows not moved: \(error)")
             }
         }
     }

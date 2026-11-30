@@ -141,8 +141,8 @@ carry their absolute chain path.
 
 ```text
 <storage>/
-  state.db             facts, headers, child proofs, indexes, cursors, state diffs, local mempool
-  volumes/<hash>.db    each hosted chain's content and retained roots, named by the
+  state.db             facts, headers, child proofs, indexes, cursors, each chain's state, local mempool
+  volumes/<hash>.db    each hosted chain's content (bodies, rules) and retained roots, named by the
                        SHA-256 of its path (the root's
                        also holds the constants, the operator's pins and the mempool's)
   volume-bundles.db    cache: per block, the Volume roots served together
@@ -167,17 +167,14 @@ Persistence is content-first: referenced Volumes become durable before the
 fact transaction that names them.
 
 1. One admission's Volumes are one transaction of their chain's Volume
-   store, store by store, then retained. An admission is a block's Volumes
-   once its execution found it valid or it was mined here, or the
-   post-states of one step.
+   store, then retained. An admission is a block's Volumes once its
+   execution found it valid or it was mined here.
 2. The complete `NodeBatch` then commits in one SQLite transaction across
    every affected chain path, including each path's headers, child proofs
-   and sync cursors.
+   and sync cursors, and each path's state, moved to its act-on tip (below).
 
-A crash cannot leave part of a block's content or a parent-level half of a
-multi-level grind. A crash between two chains' stores leaves content no fact
-names, retained under its window's scope: it goes when the tip is a window
-past it, or with its chain.
+A crash cannot leave part of a block's content, a parent-level half of a
+multi-level grind, or state that is not some step's.
 
 ### What keeps content
 
@@ -187,78 +184,61 @@ it, and each scope says why.
 | Content | Named by | Let go of |
 |---|---|---|
 | A block's body (its own Volume and its transactions') | That block on its chain, so a transaction two blocks carry stays until both are let go of | When its block is found invalid; and, when the operator keeps no bodies beyond the ones the node operates on (`blockBodies: none`), when another block becomes its chain's tip |
-| What executions read and create (state, specs, policy modules) and the Nexus genesis block | The chain | See the state window below |
+| Specs, policy modules and the Nexus genesis block | The chain | When the chain is no longer hosted, for a child's rules |
 | What a block mined here reads, on `state: recent` and `none` | That block | When it executes |
 | A Volume the operator pins | The operator scope | When it is unpinned |
 
 A block found valid is stored without the state it read, its parent's,
-which the counts and windows keep or peers serve.
+which the state tables keep or peers serve.
 
 Kept state is a cache: whatever reads state the store lacks (execution, a
 submitted transaction's check, a state read) reads it from peers.
 
-### The state window
+### State
 
-When the operator keeps recent state (`state: recent`, or `none`, which is
-a window of one block):
+Each hosted chain's state is in `state.db`, beside its facts, in three
+tables (node design §4.9c):
 
-- What a step's executions stored is named by its chain and the height of
-  the step's newest block, retained in the transaction that stores it.
-- It is let go of, every such height in one transaction, once that height
-  is a state window or more below the chain's tip and, on `recent`, the
-  counts (below) have moved there.
+- `state_nodes`: each node of the state of the chain's act-on tip, keyed by
+  its place in the state (the root at the empty path, a sub-trie under its
+  name, a trie node under the key part it and its ancestors spell), with an
+  index by CID. A block's changes overwrite their places; nothing is
+  counted.
+- `state_recent`: each node a move took out of `state_nodes`, and each node
+  of a state executed off the act-on chain, by CID, with the height of the
+  block that did. With `state: recent` what is older than the window
+  (`--state-window`, the tip counted; `none` is a window of one) goes in
+  each step; with `all` nothing goes.
+- `state_tips`: the block the rows are the state of.
 
-### Counts on `recent`
+**Moving.** Each step's transaction moves each chain's rows: every state
+its executions produced over the rows' own goes into them, any other state
+is kept by hash, and the rows then move to the act-on tip. A move walks the
+target state from its root and writes only what differs: a node whose CID
+is the row's at its place stays with everything below it. A reorganization
+within the window is a move like any other, reading what it needs from
+`state_recent`.
 
-On `recent` each chain also has a counted scope, the reference counting
-with delayed deletion of OpenEthereum's journal database.
+**Reads.** Every read by CID (execution, templates, a submitted
+transaction's check, state reads and proofs, a peer's request for a state
+node as a one-entry Volume) asks the state tables first, then the chain's
+Volume store, then peers. A node leaves `state_nodes` for `state_recent` in
+the transaction that replaces it, so a read of any state in the window
+finds it whatever it began reading.
 
-- **What is counted.** The count of each node is the places it holds in the
-  state of the chain's act-on tip plus the places the blocks above a cursor,
-  a window below the tip, replaced. The scope's marker names the cursor and
-  the tip.
-- **When the counts move.** They move to the tip in one adjustment once it
-  has climbed a window above their own (at once when it is on another
-  branch, and at a start or a maintenance pass). So while they follow the
-  tip the windows hold at most two windows of executions.
-- **How a move is computed.** From the facts of the blocks entering and
-  leaving the act-on chain and of the blocks the cursor passes (each
-  executed block's state diff, which `state.db` keeps for the state
-  window), under a compare-and-swap of the marker, so the counts, the cursor
-  and the tip are written together or not at all.
-- **Windows wait for counts.** The windows are let go of only once the
-  counts reached the tip.
-- **Counted means held.** The store refuses to count a node it does not
-  hold, so what the counts name is held.
-
-### State sync
-
-Counts that cannot follow (a reorganization below the cursor, a missing
-fact or diff) or that the store refuses are replaced by a state sync, as
-snap sync does:
-
-1. The state of an act-on block a few below the tip is walked off the loop.
-   The tip itself is walked when a block between them kept no diff, as
-   after a move to `recent` or onto a fork whose window went.
-2. Every node is pinned under a staging scope as it is visited, and read
-   from peers when missing.
-3. The difference from the counts, moved on to the tip, is written in one
-   adjustment.
-
-A start checks each chain's counts against the store first, and a
-maintenance pass checks again those that moved since. A node the counts
-would start counting and the store lacks is healed the same way first.
+**What a move lacks.** A move short of a node (a reorganization deeper than
+the window, a store that lost state) leaves the rows where they are, at a
+state they hold, and the loop fills what the tip's state lacks from peers
+off the loop, each node checked against its CID and kept by hash; the next
+move then reaches the tip. Until then reads of the tip's state still work,
+reading what is not held from peers.
 
 ### What a start does to the store
 
-Pins are in the store and a start leaves them as it finds them, with these
-exceptions, which it lets go of:
-
-- the scopes earlier versions kept a tip's state under;
-- the counts of a chain no longer hosted or no longer kept on `recent`;
-- staging the counts no longer need.
-
-It then sweeps what no scope names.
+Pins are in the store and a start leaves them as it finds them, except
+that it lets go of what an executed block's reads scope still names. It
+then sweeps what no scope names, and moves each chain's rows to its act-on
+tip.
 
 ### Reading content the store lacks
 
@@ -294,9 +274,8 @@ verdict: a block parks and is asked for again, and a template is not built.
 
 `state.db` keeps each fact once, by id, with the level's staged batch that
 first held it and its place in that batch: the block index Bitcoin keeps
-for good. Facts are never deleted. A block fact carries no state diff; on
-`recent` each executed block's diff is undo data, kept in `state_diffs` for
-the state window only.
+for good. Facts are never deleted. A block fact carries no state diff; the
+undo data is `state_recent`, kept for the state window.
 
 At a start:
 

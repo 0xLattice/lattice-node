@@ -199,6 +199,8 @@ public struct ChainLevelRecord: Sendable {
 public struct NodeBatch: Sendable {
     public internal(set) var levels: [(path: ChainPath, batch: ChainBatch)] = []
 
+    public init() {}
+
     public var isEmpty: Bool { levels.isEmpty }
 
     mutating func append(_ batch: ChainBatch, at path: ChainPath) {

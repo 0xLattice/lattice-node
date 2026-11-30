@@ -16,6 +16,10 @@ package struct NodeMetadataRow: NodeStoreRecord {
 }
 
 extension NodeStore {
+    /// Epoch 52: each hosted chain's state is in this store, by position
+    /// and, for the window, by hash (`state_nodes`, `state_recent`,
+    /// `state_tips`), moved with each step's facts; the Volume stores no
+    /// longer hold state, and `state_diffs` is gone (node design §4.9c).
     /// Epoch 51: each Volume store is VolumeBroker schema v4, which keys a
     /// standard CID by its 32-byte digest and refuses v3; state.db and the
     /// Volume stores are one recovery unit, so all are rebuilt.
@@ -35,7 +39,7 @@ extension NodeStore {
     /// Epoch 46: weighed header material and credited child proofs live in
     /// this store, written with their facts. Older stores must be wiped; Nexus
     /// deterministically recreates the configured exact genesis.
-    package static let currentSchemaEpoch: Int64 = 51
+    package static let currentSchemaEpoch: Int64 = 52
 
     package static func validateMetadata(
         in database: NodeSQLite,
@@ -71,7 +75,7 @@ extension NodeStore {
         }
     }
 
-    package static let expectedTables: Set<String> = [
+    package static let expectedTables: Set<String> = Set([
         "node_metadata",
         "admission_facts",
         "accepted_blocks",
@@ -82,8 +86,7 @@ extension NodeStore {
         "child_indexes",
         "child_proofs",
         "proof_entries",
-        "state_diffs",
-    ]
+    ]).union(stateTables)
 
     /// Owner: NodeStore.init — runs before the store exists, on an empty database.
     package static func createSchema(
@@ -180,11 +183,6 @@ extension NodeStore {
         try database.execute(
             "CREATE TABLE IF NOT EXISTS proof_entries (cid TEXT PRIMARY KEY, bytes BLOB NOT NULL)"
         )
-        // Undo data: each executed block's state diff, which moves the
-        // counts of a chain's state on `recent`, kept for the state window
-        // only (Bitcoin's `rev*.dat`). No fact carries it.
-        try database.execute(
-            "CREATE TABLE IF NOT EXISTS state_diffs (chain_path TEXT NOT NULL, block_cid TEXT NOT NULL, height INTEGER NOT NULL, diff BLOB NOT NULL, PRIMARY KEY (chain_path, block_cid))"
-        )
+        try createStateTables(in: database)
     }
 }

@@ -37,80 +37,74 @@ extension NodeStorage {
         try await store.chainCursors(at: path)
     }
 
-    /// `NodeEffect.persist`: content first — each affected level's Volumes
-    /// in one transaction of its own chain's store, retained in the same
-    /// one, store by store, shallowest level first — then the complete node step's
-    /// headers, proofs, facts and cursors in one state.db transaction. A
-    /// crash between stores leaves content no fact names, retained under its
-    /// window's scope like any execution's: it goes when the tip is a window
-    /// past it, or with its chain.
-    package nonisolated func persistNodeBatch(_ batch: NodeBatch, logID: String) async throws {
+    /// `NodeEffect.persist`: content first (a child genesis's spec, in the
+    /// root chain's store), then the complete node step's headers, proofs,
+    /// facts and cursors in one state.db transaction, and in it each level's
+    /// state moved (node design §4.9c): what its executions produced, and its
+    /// rows to `tips`, each level's act-on tip. A level in `tips` with no
+    /// batch moves its rows alone. Returns the levels whose rows could not
+    /// reach their tip for a node this node lacks (`fillState`).
+    @discardableResult
+    package nonisolated func persistNodeBatch(
+        _ batch: NodeBatch, tips: [ChainPath: StateTip] = [:], logID: String
+    ) async throws -> [ChainPath] {
         var durable: [NodeFactBatch] = []
-        // Each level's content, for its own store, and where what its
-        // executions created is kept there, by scope
-        // (`StateBackend.keepExecuted`). An executed block's body was pinned
-        // under its block's name by the job that executed it. Every root
-        // retained is one the level's batch stores.
-        var content: [(store: DiskBroker, volumes: [ValidatedVolume], retaining: [String: [String]])] = []
-        let backend = stateBackend
+        var specs: [ValidatedVolume] = []
+        var specRoots: [String] = []
+        var stateOnly = tips
         for (path, level) in batch.levels.sorted(by: {
             $0.path.count != $1.path.count
                 ? $0.path.count < $1.path.count
                 : $0.path.joined(separator: "/") < $1.path.joined(separator: "/")
         }) {
-            // The blocks whose states these are: the ones this step
-            // executed (a header only weighed names a state it did not
-            // produce), in order. Two blocks can produce the same state,
-            // each in its own window.
+            stateOnly[path] = nil
+            // The states this step executed, each with its block: a header
+            // only weighed names a state it did not produce.
             let facts = level.facts.flatMap(\.facts)
             let validated = Set(facts.compactMap { fact -> String? in
                 guard case .validation(let validation) = fact else { return nil }
                 return validation.blockHash
             })
-            var heights = facts.compactMap { fact -> (cid: String, height: UInt64)? in
-                guard case .block(let block) = fact, validated.contains(block.blockHash) else { return nil }
-                return (block.postStateCID, block.blockHeight)
-            }
-            let chainStore = try stores.store(at: path)
-            let storage = NodeImportStorage(storage: chainStore)
-            var executed: [String] = []
-            var produced: [(height: UInt64?, roots: [String])] = []
+            // In order: two blocks can produce the same state.
+            var blocks: [ChainBlockFact] = []
+            for case .block(let block) in facts where validated.contains(block.blockHash) { blocks.append(block) }
+            var executed: [StateStep.Executed] = []
             for state in level.states {
-                try await Self.storeExecutedState(state, in: storage)
-                let roots = await storage.takeStoredVolumeRoots()
-                executed += roots
-                let cid = try? LatticeStateHeader(node: state).rawCID
-                let height = heights.firstIndex { $0.cid == cid }.map { heights.remove(at: $0).height }
-                produced.append((height, roots))
+                let header = try LatticeStateHeader(node: state)
+                guard let index = blocks.firstIndex(where: { $0.postStateCID == header.rawCID }) else { continue }
+                let block = blocks.remove(at: index)
+                executed.append(StateStep.Executed(
+                    block: block.blockHash, height: block.blockHeight, prevState: block.prevStateCID, state: header
+                ))
             }
-            let retaining = try await backend.keepExecuted(produced, specs: [], at: path)
-            content.append((chainStore, await storage.takeVolumes(), retaining.filter { !$0.value.isEmpty }))
             // A child genesis's spec, what restore holds as its root's, is
             // the node's, in the root chain's store: a chain hosted again
             // after its own store went still starts from it.
-            let specs = NodeImportStorage(storage: stores.root)
+            let storer = NodeImportStorage(storage: stores.root)
             for spec in level.headers.compactMap(\.spec) {
-                try await VolumeImpl<ChainSpec>(node: spec).store(storer: specs)
+                try await VolumeImpl<ChainSpec>(node: spec).store(storer: storer)
             }
-            let specRoots = await specs.takeStoredVolumeRoots()
-            if !specRoots.isEmpty {
-                content.append((stores.root, await specs.takeVolumes(), [retentionScope: specRoots]))
-            }
+            specRoots += await storer.takeStoredVolumeRoots()
+            specs += await storer.takeVolumes()
             durable.append(NodeFactBatch(
                 path: path,
                 facts: level.facts,
-                stateDiffs: level.stateDiffs,
+                state: StateStep(executed: executed, tip: tips[path], window: configuration.stateWindow(for: path)),
                 headers: level.headers,
                 proofs: level.proofs,
-                cursors: level.cursors,
-                keepsStateDiffs: backend.keepsStateDiffs
+                cursors: level.cursors
             ))
         }
-        for (chainStore, volumes, kept) in content where !volumes.isEmpty || !kept.isEmpty {
-            syncTrace("stored state \(Self.storedLine(volumes, kept))")
-            try await chainStore.storeVolumesLocal(volumes, retaining: kept)
+        for (path, tip) in stateOnly.sorted(by: { $0.key.joined(separator: "/") < $1.key.joined(separator: "/") }) {
+            durable.append(NodeFactBatch(
+                path: path, facts: [],
+                state: StateStep(tip: tip, window: configuration.stateWindow(for: path)), cursors: [:]
+            ))
         }
-        try await store.stageNodeFacts(durable, logID: logID)
+        if !specs.isEmpty {
+            try await stores.root.storeVolumesLocal(specs, retaining: [retentionScope: specRoots])
+        }
+        return try await store.stageNodeFacts(durable, logID: logID)
     }
 
     /// A trace line's account of one store: its Volumes, their entries, the
@@ -263,7 +257,7 @@ extension NodeStorage {
     /// stored is its body (its own Volume, its transactions' and its
     /// witness's), pinned under its name, and, with the chain, its spec and
     /// policy modules. The state it read is its parent's, which
-    /// this node stored executing the parent, and the counts and windows
+    /// this node stored executing the parent, and its state rows or window
     /// keep or peers serve. Returns, by block stored, the CIDs of the
     /// transactions it carries, read once from its transaction index. A
     /// block whose body or witness cannot be read ends the run: it and the

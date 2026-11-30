@@ -8,50 +8,50 @@ import LatticeNodeConfig
 package struct NodeFactBatch: Sendable {
     package let path: ChainPath
     package let facts: [BlockImportBatch]
-    /// The state diff of each block these facts executed, by block hash
-    /// (`ChainTreeUpdate.stateDiff`): a block fact never carries one.
-    package var stateDiffs: [String: StateDiff] = [:]
+    /// The level's state: what its executions produced and where its rows
+    /// go (`StateStep`), moved in the same transaction.
+    package var state: StateStep?
     package var headers: [StoredHeader] = []
     package var proofs: [StoredProof] = []
     package let cursors: [String: StreamCursor]
-    /// Keep `stateDiffs`, for the state window (`state: recent`).
-    package var keepsStateDiffs = false
 
     package init(
         path: ChainPath,
         facts: [BlockImportBatch],
-        stateDiffs: [String: StateDiff] = [:],
+        state: StateStep? = nil,
         headers: [StoredHeader] = [],
         proofs: [StoredProof] = [],
-        cursors: [String: StreamCursor],
-        keepsStateDiffs: Bool = false
+        cursors: [String: StreamCursor]
     ) {
         self.path = path
         self.facts = facts
-        self.stateDiffs = stateDiffs
+        self.state = state
         self.headers = headers
         self.proofs = proofs
         self.cursors = cursors
-        self.keepsStateDiffs = keepsStateDiffs
     }
 }
 
 extension NodeStore {
     /// Commit one whole node step across all affected levels. Content is
     /// durable before this runs; every header, proof, fact, normalized index
-    /// row, and cursor for the step becomes visible atomically.
-    package func stageNodeFacts(_ levels: [NodeFactBatch], logID: String) throws {
+    /// row, and cursor for the step becomes visible atomically, and each
+    /// level's state rows move with them (`moveState`). Returns the levels
+    /// whose rows could not reach their tip for a node this store lacks.
+    @discardableResult
+    package func stageNodeFacts(_ levels: [NodeFactBatch], logID: String) throws -> [ChainPath] {
         struct PreparedRow {
             let facts: [(id: Data, payload: Data)]
             let blocks: [AcceptedBlockRecord]
             let validated: [String]
-            let diffs: [(block: String, height: UInt64, diff: Data)]
         }
         struct PreparedLevel {
             let path: String
             let evidence: PreparedEvidence
             let rows: [PreparedRow]
             let cursors: [String: StreamCursor]
+            let state: StateStep?
+            let chain: ChainPath
         }
 
         guard Set(levels.map(\.path)).count == levels.count else {
@@ -71,24 +71,11 @@ extension NodeStore {
                     guard case .validation(let validation) = fact else { return nil }
                     return validation.blockHash
                 }
-                var diffs: [(block: String, height: UInt64, diff: Data)] = []
-                let facts = try batch.facts.map { fact -> (id: Data, payload: Data) in
-                    guard case .block(let block) = fact else {
-                        return (try Self.encode(fact.id), try Self.encode(fact))
-                    }
-                    // An executed block's diff is kept with the batch that
-                    // validates it.
-                    if level.keepsStateDiffs, validated.contains(block.blockHash),
-                       let diff = level.stateDiffs[block.blockHash] {
-                        diffs.append((block.blockHash, block.blockHeight, try Self.encode(diff)))
-                    }
-                    return (try Self.encode(fact.id), try Self.encode(fact))
-                }
+                let facts = try batch.facts.map { (try Self.encode($0.id), try Self.encode($0)) }
                 rows.append(PreparedRow(
                     facts: facts,
                     blocks: try Self.acceptedBlocks(in: batch),
-                    validated: validated,
-                    diffs: diffs
+                    validated: validated
                 ))
             }
             return PreparedLevel(
@@ -97,12 +84,14 @@ extension NodeStore {
                     headers: level.headers, proofs: level.proofs, at: level.path
                 ),
                 rows: rows,
-                cursors: level.cursors
+                cursors: level.cursors,
+                state: level.state,
+                chain: level.path
             )
         }
 
-        try database.transaction {
-            if !prepared.isEmpty {
+        return try database.transaction {
+            if prepared.contains(where: { !$0.rows.isEmpty }) {
                 try database.execute(
                     "INSERT OR IGNORE INTO core_meta (key, value) VALUES ('log_id', ?1)",
                     params: [.text(logID)]
@@ -144,15 +133,6 @@ extension NodeStore {
                         admissionSequence: max(seq, 1),
                         status: .header
                     )
-                    for diff in row.diffs {
-                        try database.execute(
-                            "INSERT OR REPLACE INTO state_diffs (chain_path, block_cid, height, diff) VALUES (?1, ?2, ?3, ?4)",
-                            params: [
-                                .text(level.path), .text(diff.block),
-                                .int(Int64(clamping: diff.height)), .blob(diff.diff),
-                            ]
-                        )
-                    }
                     for cid in row.validated {
                         try database.execute(
                             "UPDATE accepted_blocks SET validated = ?1 WHERE chain_path = ?2 AND block_cid = ?3 AND validated = ?4",
@@ -181,7 +161,23 @@ extension NodeStore {
                     )
                 }
             }
+            var behind: [ChainPath] = []
+            for level in prepared {
+                guard let state = level.state else { continue }
+                if try !Self.moveState(state, at: level.chain, in: database) { behind.append(level.chain) }
+            }
+            return behind
         }
+    }
+
+    /// The executed block's fact, which names the state it produced.
+    package func blockFact(_ blockCID: String, at chainPath: [String]) throws -> ChainBlockFact? {
+        guard let row = try database.row(
+            ImportFactRow.self,
+            "SELECT payload FROM admission_facts WHERE chain_path = ?1 AND fact_id = ?2",
+            params: [.text(chainPath.joined(separator: "/")), .blob(try Self.encode(ChainFactID.block(blockCID)))]
+        ), case .block(let fact) = try Self.decode(ChainFact.self, from: try row.payload) else { return nil }
+        return fact
     }
 
     /// Convenience for seeding and focused store tests.
@@ -270,7 +266,7 @@ extension NodeStore {
 
     /// Drops what this store keeps for the chain at `path`, in one
     /// transaction: its facts, block index, cursors,
-    /// state diffs and child proofs, and the header records (`ownBlocks`)
+    /// state and child proofs, and the header records (`ownBlocks`)
     /// and proof entries no other chain's rows name. Child indexes stay: a
     /// leaf chain's blocks carry no child, and all such blocks, on any
     /// chain, share one child index; telling which of a parent chain's
@@ -301,9 +297,10 @@ extension NodeStore {
                     try database.execute("DELETE FROM proof_entries WHERE cid = ?1", params: [.text(cid)])
                 }
             }
-            for table in ["admission_facts", "accepted_blocks", "stream_cursors", "state_diffs"] {
+            for table in ["admission_facts", "accepted_blocks", "stream_cursors"] {
                 try database.execute("DELETE FROM \(table) WHERE chain_path = ?1", params: [.text(chain)])
             }
+            try Self.dropState(at: chain, in: database)
             return blocks
         }
     }

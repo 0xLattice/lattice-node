@@ -27,8 +27,8 @@ port, key or `state.db`.
 
 | File | Holds | If lost |
 |---|---|---|
-| `state.db` | Facts for every chain: headers, child proofs, indexes, sync cursors, recent state diffs, the local mempool journal. | Restore with `volumes/`, or sync again. |
-| `volumes/<hash>.db` | One chain's content: block bodies, state, spec and policy modules. Nexus's file also holds the operator's pins and the mempool's. | Restore with `state.db`, or sync again. |
+| `state.db` | Facts for every chain: headers, child proofs, indexes, sync cursors, each chain's state, the local mempool journal. | Restore with `volumes/`, or sync again. |
+| `volumes/<hash>.db` | One chain's content: block bodies, spec and policy modules. Nexus's file also holds the operator's pins and the mempool's. | Restore with `state.db`, or sync again. |
 | `volume-bundles.db` | A cache of which Volumes are served together. | Rebuilt from local content. |
 | `peers.json` | Peers the node has reached ([Networking](networking.md#remembered-peers)). | The node relearns them. |
 | `serving.json` | Peers' serving standing ([Networking](networking.md#serving-standing)). | Standings are lost. |
@@ -81,8 +81,8 @@ keeps bodies from then on and brings none back.
 | `state` | Keeps |
 |---|---|
 | `all` (default) | The state of every block the node executed. |
-| `recent` | The whole current state of each chain, and what its last `stateWindow` blocks replaced (64 by default). |
-| `none` | Only what the blocks at each chain's tip read and created. |
+| `recent` | The whole current state of each chain, and the states of its last `stateWindow` blocks, the tip's counted (64 by default). |
+| `none` | The whole current state of each chain, and no older one (a window of 1). |
 
 Kept state is a cache, not a promise. Execution, the check of a submitted
 transaction and state reads all fetch state this node does not hold from
@@ -91,19 +91,20 @@ they let go of costs a fetch.
 
 - On `recent`, blocks, transactions and reads of the current state run
   without fetching, as does a reorganization within the window.
-- On `none`, only blocks that touch recent state run without fetching.
+- On `none`, the same, except a reorganization, which fetches what the
+  new tip's state differs by.
 - Block bodies and anything asked for by CID are answered from this node's
   store alone, whatever `state` is.
 - Chain specs and policy modules are kept on every setting.
 
-The first start on `recent`, and a chain newly hosted, begins with a state
-sync: the node reads the current state from peers, node by node. Until it
-finishes, nothing is let go of. The mechanism is described in
+A reorganization deeper than the window, and a store that lost part of its
+state, read what the node lacks of the new tip's state from peers, node by
+node, off the main loop. The mechanism is described in
 [Architecture](architecture.md#storage-and-recovery).
 
-Switching to `recent` or `none` applies to state stored from then on. What a
-run on `all` stored stays until the node is synced again. Switching from
-`recent` to `all` keeps what was held; switching to `none` lets it go.
+Switching between settings takes effect at the next block: older states
+beyond the new window are let go of then; switching to `all` keeps what is
+held from then on and brings nothing back.
 
 **A network needs nodes on `all`.** A node that is the only holder of a
 state or a body and lets it go has lost it for everyone.

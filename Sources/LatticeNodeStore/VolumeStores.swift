@@ -23,8 +23,9 @@ package enum ReadScope: Hashable, Sendable {
 }
 
 /// One Volume store per hosted chain path, each a file of its own under
-/// `volumes/` beside `state.db`: a chain's content, its retention scopes and
-/// its counts live in its store and nowhere else, so a chain's tables hold
+/// `volumes/` beside `state.db`: a chain's content and its retention scopes
+/// live in its store and nowhere else (its state is in `state.db`, by
+/// position, `NodeStore+State`), so a chain's tables hold
 /// only its rows and its writes do not grow with the chains hosted beside it
 /// (node design §4.9b). The root chain's store also holds what belongs to
 /// the node rather than a chain: the protocol constants, the Nexus genesis,
@@ -46,6 +47,8 @@ package final class VolumeStores: Sendable {
     /// The root chain's store, open for the stores' life.
     package let root: DiskBroker
     private let headers: any ContentSource
+    /// Each chain's state, by CID (`NodeStore+State`), read before its store.
+    private let state: NodeStore?
     private let current: PublishedValue<Snapshot>
 
     /// The open stores, each scope's reading order, and its readers, as the
@@ -56,14 +59,16 @@ package final class VolumeStores: Sendable {
         package let ordered: [(path: ChainPath, store: DiskBroker)]
         package let readers: [ReadScope: Readers]
 
-        package init(_ stores: [ChainPath: DiskBroker], root: ChainPath, headers: any ContentSource) {
+        package init(_ stores: [ChainPath: DiskBroker], root: ChainPath, headers: any ContentSource, state: NodeStore?) {
             self.stores = stores
             ordered = stores.map { (path: $0.key, store: $0.value) }
                 .sorted { ($0.path.count, $0.path.joined(separator: "/")) < ($1.path.count, $1.path.joined(separator: "/")) }
-            var readers: [ReadScope: Readers] = [.anyChain: Readers(ordered.map(\.store), headers: headers)]
+            var readers: [ReadScope: Readers] = [.anyChain: Readers(ordered, headers: headers, state: state)]
             for path in stores.keys {
                 for scope in [ReadScope.chain(path), .subtree(path)] {
-                    readers[scope] = Readers(Self.order(scope, root: root, stores: stores, ordered: ordered), headers: headers)
+                    readers[scope] = Readers(
+                        Self.order(scope, root: root, stores: stores, ordered: ordered), headers: headers, state: state
+                    )
                 }
             }
             self.readers = readers
@@ -72,14 +77,17 @@ package final class VolumeStores: Sendable {
         package static func order(
             _ scope: ReadScope, root: ChainPath, stores: [ChainPath: DiskBroker],
             ordered: [(path: ChainPath, store: DiskBroker)]
-        ) -> [DiskBroker] {
+        ) -> [(path: ChainPath, store: DiskBroker)] {
             switch scope {
             case .anyChain:
-                return ordered.map(\.store)
+                return ordered
             case .chain(let path), .subtree(let path):
-                let lineage = (root.count...max(root.count, path.count)).reversed().compactMap { stores[Array(path.prefix($0))] }
+                let lineage = (root.count...max(root.count, path.count)).reversed().compactMap { depth in
+                    let chain = Array(path.prefix(depth))
+                    return stores[chain].map { (path: chain, store: $0) }
+                }
                 guard case .subtree = scope else { return lineage }
-                return lineage + ordered.filter { $0.path.count > path.count && $0.path.starts(with: path) }.map(\.store)
+                return lineage + ordered.filter { $0.path.count > path.count && $0.path.starts(with: path) }
             }
         }
     }
@@ -92,8 +100,8 @@ package final class VolumeStores: Sendable {
         package let workSource: CompositeContentSource
         package let work: CoalescingFetcher
 
-        package init(_ stores: [DiskBroker], headers: any ContentSource) {
-            self.stores = StoreReads(stores: stores)
+        package init(_ stores: [(path: ChainPath, store: DiskBroker)], headers: any ContentSource, state: NodeStore?) {
+            self.stores = StoreReads(stores: stores.map(\.store), state: state.map { ($0, stores.map(\.path)) })
             local = CoalescingFetcher(ReadTally.wrap("store", self.stores))
             workSource = CompositeContentSource([ReadTally.wrap("store", self.stores), ReadTally.wrap("headers", headers)])
             work = CoalescingFetcher(workSource)
@@ -104,15 +112,19 @@ package final class VolumeStores: Sendable {
     /// here: a chain not hosted is let go of at the start, after state.db
     /// is validated, content first (`NodeStorage.letGoOfChains`, then
     /// `removeFiles(except:)`).
-    package init(directory storage: URL, root rootPath: ChainPath, hosted: [ChainPath], headers: any ContentSource) throws {
+    package init(
+        directory storage: URL, root rootPath: ChainPath, hosted: [ChainPath], headers: any ContentSource,
+        state: NodeStore? = nil
+    ) throws {
         directory = storage.appendingPathComponent("volumes", isDirectory: true)
         self.rootPath = rootPath
         self.headers = headers
+        self.state = state
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         root = try Self.open(directory, rootPath)
         var stores = [rootPath: root]
         for path in hosted where path != rootPath { stores[path] = try Self.open(directory, path) }
-        current = PublishedValue(Snapshot(stores, root: rootPath, headers: headers))
+        current = PublishedValue(Snapshot(stores, root: rootPath, headers: headers, state: state))
     }
 
     private var snapshot: Snapshot {
@@ -139,7 +151,7 @@ package final class VolumeStores: Sendable {
         var stores = snapshot.stores
         guard stores[path] == nil else { return }
         stores[path] = try Self.open(directory, path)
-        current.publish(Snapshot(stores, root: rootPath, headers: headers))
+        current.publish(Snapshot(stores, root: rootPath, headers: headers, state: state))
     }
 
     /// The store of the chain at `path` if it is open.
@@ -157,7 +169,9 @@ package final class VolumeStores: Sendable {
     package func readers(_ scope: ReadScope) -> Readers {
         let held = snapshot
         return held.readers[scope]
-            ?? Readers(Snapshot.order(scope, root: rootPath, stores: held.stores, ordered: held.ordered), headers: headers)
+            ?? Readers(
+                Snapshot.order(scope, root: rootPath, stores: held.stores, ordered: held.ordered), headers: headers, state: state
+            )
     }
 
     /// The stores `scope` reads, by CID.
@@ -179,7 +193,7 @@ package final class VolumeStores: Sendable {
         guard path != rootPath else { return }
         var stores = snapshot.stores
         stores[path] = nil
-        current.publish(Snapshot(stores, root: rootPath, headers: headers))
+        current.publish(Snapshot(stores, root: rootPath, headers: headers, state: state))
         let file = directory.appendingPathComponent(Self.fileName(path))
         for suffix in ["", "-wal", "-shm"] {
             try? FileManager.default.removeItem(atPath: file.path + suffix)
@@ -211,12 +225,6 @@ package final class VolumeStores: Sendable {
         return listed
     }
 
-    /// Each store's counted scopes beginning with `prefix`.
-    package func countedScopes(prefix: String) async throws -> [(store: DiskBroker, scope: String)] {
-        var listed: [(store: DiskBroker, scope: String)] = []
-        for (_, store) in byChain { listed += try await store.countedScopes(prefix: prefix).map { (store, $0) } }
-        return listed
-    }
 
     // MARK: - Files
 
@@ -239,11 +247,24 @@ package final class VolumeStores: Sendable {
     }
 }
 
-/// Reads by CID over a fixed list of stores, in order (`ReadScope`).
+/// Reads by CID over a fixed list of stores, in order (`ReadScope`): the
+/// chains' state first (`NodeStore+State`), then their Volume stores. A
+/// state node is its own Volume (cashew's `VolumeRadixHeader`), so one read
+/// as a Volume is the one entry a peer that asks for it checks.
 package struct StoreReads: ContentSource {
     package let stores: [DiskBroker]
+    /// state.db, and the chains whose state is read, in order.
+    package let state: (store: NodeStore, chains: [ChainPath])?
 
-    package init(stores: [DiskBroker]) { self.stores = stores }
+    package init(stores: [DiskBroker], state: (store: NodeStore, chains: [ChainPath])? = nil) {
+        self.stores = stores
+        self.state = state
+    }
+
+    private func stateNode(_ cid: String) -> Data? {
+        guard let state else { return nil }
+        return state.store.stateNode(cid, chains: state.chains)
+    }
 
     /// Content whose CID fixes its bytes and that nearly every block names,
     /// answered without asking a store: the empty child index (a block with
@@ -263,6 +284,8 @@ package struct StoreReads: ContentSource {
     package func fetch(_ cids: Set<String>) async -> [String: Data] {
         var found = Self.empty.filter { cids.contains($0.key) }
         var missing = cids.subtracting(found.keys)
+        for cid in missing { if let held = stateNode(cid) { found[cid] = held } }
+        missing.subtract(found.keys)
         for store in stores {
             guard !missing.isEmpty else { break }
             let held = await store.fetchDataLocal(cids: missing)
@@ -273,17 +296,19 @@ package struct StoreReads: ContentSource {
     }
 
     package func fetchDataLocal(cid: String) async -> Data? {
-        if let held = Self.empty[cid] { return held }
+        if let held = Self.empty[cid] ?? stateNode(cid) { return held }
         for store in stores { if let held = await store.fetchDataLocal(cid: cid) { return held } }
         return nil
     }
 
     package func fetchVolumeLocal(root cid: String) async -> SerializedVolume? {
+        if let held = stateNode(cid) { return SerializedVolume(root: cid, entries: [cid: held]) }
         for store in stores { if let held = await store.fetchVolumeLocal(root: cid) { return held } }
         return nil
     }
 
     package func hasVolume(root cid: String) async -> Bool {
+        if stateNode(cid) != nil { return true }
         for store in stores where await store.hasVolume(root: cid) { return true }
         return false
     }

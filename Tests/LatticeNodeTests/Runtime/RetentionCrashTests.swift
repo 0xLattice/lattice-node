@@ -12,15 +12,14 @@ import XCTest
 /// crashed below the storage interface: after a number of writes to its
 /// files every write, sync and truncate fails (`BenchVFS`, SQLite's own
 /// fault-injection shape), as in a process that died there. Swept over the
-/// writes of its start, its first sync of the counts, the blocks it follows
-/// and a chain it lets go of, the crash lands in a persist, between it and
-/// the retention after it, in the start's sweep and in a release. It starts
-/// again over the same store: it follows its peer to the tip, its counts
-/// match the store, it answers a read of the tip's state, the transaction
-/// it acknowledged before the crash is pooled or on the chain, and what the
-/// crash left kept is let go of: no executed block's reads, no body but the
-/// tip's, no state below the window, nothing staged, nothing of a chain no
-/// longer hosted.
+/// writes of its start, the blocks it follows and a chain it lets go of, the
+/// crash lands in a persist, between it and the retention after it, in the
+/// start's sweep and in a release. It starts again over the same store: it
+/// follows its peer to the tip, its state is the tip's, it answers a read of
+/// the tip's state, the transaction it acknowledged before the crash is
+/// pooled or on the chain, and what the crash left kept is let go of: no
+/// executed block's reads, no body but the tip's, no state below the window,
+/// nothing of a chain no longer hosted.
 final class RetentionCrashTests: XCTestCase {
     override class func setUp() {
         super.setUp()
@@ -91,7 +90,7 @@ final class RetentionCrashTests: XCTestCase {
     }
 
     func testACrashAtAnyWriteRecoversOnTheNextStart() async throws {
-        // While the node starts and first syncs its counts.
+        // While the node starts.
         for writes: Int64 in [0, 2, 8, 30, 100] {
             try await crashAndRecover(afterWrites: writes, armedAtStart: true)
         }
@@ -103,7 +102,7 @@ final class RetentionCrashTests: XCTestCase {
 
     /// What the node keeps at `path` once its tip is `tip`: no reads of an
     /// executed block, no body of an executed block but the tip's and the
-    /// genesis's, no state window below the tip's, and nothing staged.
+    /// genesis's, and no state below the window.
     private func keepsOnlyWhatItShould(_ storage: NodeStorage, tip: String, at path: [String] = ["Nexus"]) async throws -> Bool {
         let scopes = storage.scopes
         for scope in try await storage.broker.retainedScopes(prefix: scopes.readsPrefix) {
@@ -116,12 +115,7 @@ final class RetentionCrashTests: XCTestCase {
                 return false
             }
         }
-        let fact = try await storage.store.blockFact(tip, at: path)
-        let height = try XCTUnwrap(fact?.blockHeight)
-        let lowest = scopes.window(at: path, height: height - 1)
-        let windows = try await storage.broker.retainedScopes(prefix: scopes.windowPrefix(at: path))
-        guard windows.allSatisfy({ $0 >= lowest }) else { return false }
-        return try await storage.broker.retainedScopes(prefix: scopes.stagingPrefix).isEmpty
+        return try await storage.statesHeld(at: path, window: 2) != nil
     }
 
     private func crashAndRecover(afterWrites writes: Int64, armedAtStart: Bool) async throws {
@@ -183,12 +177,11 @@ final class RetentionCrashTests: XCTestCase {
         let storage = try await NodeStorage.openWhenFree(configuration: follower.0)
         let runtime = try await NodeRuntime.start(storage: storage, configuration: follower.0, overlay: follower.1)
         try await eventually(
-            "\(at): after the restart the follower reaches the tip and its counts it", passes: runtime, within: .seconds(60)
+            "\(at): after the restart the follower reaches the tip and its state is the tip's", passes: runtime,
+            within: .seconds(60)
         ) {
-            guard runtime.published.value?.actOnTip == tip else { return false }
-            let counted = try await storage.broker.countedState(scope: storage.scopes.counted(at: ["Nexus"]))
-            guard let marker = counted.marker, CountedMarker(marker)?.tip.cid == tip else { return false }
-            guard await storage.auditCounted(at: ["Nexus"], marker: marker) != nil else { return false }
+            guard runtime.published.value?.actOnTip == tip,
+                  try await storage.statesHeld(at: ["Nexus"], window: 2)?.tip == tip else { return false }
             return try await self.keepsOnlyWhatItShould(storage, tip: tip)
         }
         let account = await runtime.reads.account(owner: address(payer), blockCID: tip)
@@ -209,7 +202,7 @@ final class RetentionCrashTests: XCTestCase {
     /// A crash while a chain is let go: after its store went, before or
     /// while its facts go (its local and pooled transactions, its bundles,
     /// then its facts in one transaction). The next start, hosting Nexus
-    /// alone, finishes it, and Nexus's counts still match the store.
+    /// alone, finishes it, and Nexus's state is still its tip's.
     func testACrashWhileAChainIsLetGoRecoversOnTheNextStart() async throws {
         for writes: Int64 in [0, 1, 2] {
             try await crashWhileUnhosting(afterWrites: writes)
@@ -252,9 +245,8 @@ final class RetentionCrashTests: XCTestCase {
             )
             // Maintenance lets no chain go: the start's let-go is still
             // what this checks.
-            try await eventually("\(boundary): Alpha's counts reach its tip", passes: runtime, within: .seconds(60)) {
-                let counted = try await storage.broker(at: Self.alpha).countedState(scope: storage.scopes.counted(at: Self.alpha))
-                return counted.marker.flatMap(CountedMarker.init)?.tip.cid == alphaTip
+            try await eventually("\(boundary): Alpha's state reaches its tip", passes: runtime, within: .seconds(60)) {
+                try await storage.statesHeld(at: Self.alpha, window: 2)?.tip == alphaTip
             }
             Crash.after(writes, under: followerDirectory)
             try await runtime.host([])
@@ -273,21 +265,39 @@ final class RetentionCrashTests: XCTestCase {
         let storage = try await NodeStorage.openWhenFree(configuration: alone.0)
         let runtime = try await NodeRuntime.start(storage: storage, configuration: alone.0, overlay: alone.1)
         try await eventually(
-            "\(boundary): after the restart Nexus is at its tip and its counts match", passes: runtime, within: .seconds(60)
+            "\(boundary): after the restart Nexus is at its tip and its state is the tip's", passes: runtime,
+            within: .seconds(60)
         ) {
-            guard runtime.published.value?.actOnTip == nexusTip else { return false }
-            let counted = try await storage.broker.countedState(scope: storage.scopes.counted(at: ["Nexus"]))
-            guard let marker = counted.marker, CountedMarker(marker)?.tip.cid == nexusTip else { return false }
-            guard await storage.auditCounted(at: ["Nexus"], marker: marker) != nil else { return false }
+            guard runtime.published.value?.actOnTip == nexusTip,
+                  try await storage.statesHeld(at: ["Nexus"], window: 2)?.tip == nexusTip else { return false }
+            guard try await storage.statesHeld(at: Self.alpha, window: 2) == nil else { return false }
             return try await !storage.store.chainPaths().contains(Self.alpha)
         }
-        // A chain's store holds all it kept: its windows, rules, counts,
-        // staging and bodies; its facts went after it.
+        // A chain's store holds all it kept beside its state: its rules and
+        // bodies; its facts and state went after it.
         let file = followerDirectory.appendingPathComponent("volumes")
             .appendingPathComponent(VolumeStores.fileName(Self.alpha))
         XCTAssertNil(storage.stores.opened(at: Self.alpha), "\(boundary): Alpha has no store open")
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "\(boundary): nor a file")
         await runtime.stop()
         await producerRuntime.stop()
+    }
+}
+
+extension NodeStorage {
+    /// The state a chain's store holds, as a reader of it would find it:
+    /// the block its state is (nil when it holds none), when that state
+    /// reads whole from this node alone and nothing is kept for a state
+    /// outside its window of `window` states, the tip's counted; nil
+    /// otherwise.
+    func statesHeld(at path: [String], window: UInt64) async throws -> (tip: String, height: UInt64)? {
+        guard let held = try store.stateTips()[path] else { return nil }
+        guard (try? await LatticeStateHeader(rawCID: held.root).resolveRecursive(fetcher: localFetcher(.chain(path)))) != nil
+        else { return nil }
+        let lowest = try store.reads.query(
+            "SELECT min(height) AS low FROM state_recent WHERE chain = ?1", params: [.text(path.joined(separator: "/"))]
+        ).first?["low"]?.intValue
+        if let lowest, held.height + 2 > window, UInt64(lowest) < held.height + 2 - window { return nil }
+        return (held.block, held.height)
     }
 }
