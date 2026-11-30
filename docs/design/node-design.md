@@ -1998,6 +1998,32 @@ checkpointed in the run (not a saving, a deferral). `state.db` takes
 written, CPU and wall unchanged. The block stores keep the default: their
 rows are written once, and a later copy only defers it.
 
+**Reads by CID (measured on macOS, four-chain sync, profiled).** Two
+causes of CPU in the reads every walk and execution makes first, before a
+peer is asked. A read of state named its chains as an `IN` list, and the
+block store's batch read its CIDs as one: SQLite built and dropped a
+temporary table for each list (on macOS, a page cache allocated and freed
+in the kernel each time). Each is now one kept statement run a key at a
+time, and a batch runs as one read transaction (`NodeSQLite.reading`), not
+one a statement. And a body walk now reads what its session already
+received, a bundled Volume taken as a request would take it (checked,
+credited), before probing the stores, where it missed. CPU 12.6–12.8 →
+12.25 s (−3 to −4%), wall 4.8 s; on eight chains, 32.8 → 31.9 s, with the
+checkpoint interval 587 → 515 MiB written (25.0 KB a block).
+
+**What was looked at and not done.** The body walk is 19% of busy CPU,
+11% of it the reads above; the typed walk itself, about 8%, is how Lattice
+defines a block's content, and replacing it with a walk of links alone
+would follow links into state a body does not carry, so it stays. A
+`state.db` per chain, for the growth with chains hosted: with the
+checkpoint interval a block costs 11.7% more on eight chains than on four
+(22.4 → 25.0 KB), all of it in `state.db`'s log. Its chain-keyed tables
+and indexes already keep each chain's keys in a range of their own, so
+separate files would change little for them, and the CID-keyed ones
+(headers, child proofs) hold content chains share. Separate files would
+also give up the one atomic commit a step makes across chains (§4.9b),
+which SQLite's log does not span. Not done; the growth is recorded.
+
 ### 4.10 Workers and scheduling
 
 **What.** `max(1, processors − 1)` workers; three queues served strictly in
