@@ -2021,7 +2021,7 @@ checkpoint interval a block costs 11.7% more on eight chains than on four
 and indexes already keep each chain's keys in a range of their own, so
 separate files would change little for them, and the CID-keyed ones
 (headers, child proofs) hold content chains share. Separate files would
-also give up the one atomic commit a step makes across chains (§4.9b),
+also give up the one atomic commit a step makes across chains (§4.9c),
 which SQLite's log does not span. Not done; the growth is recorded.
 
 ### 4.10 Workers and scheduling
