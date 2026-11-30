@@ -109,9 +109,8 @@ final class RetentionCrashTests: XCTestCase {
             guard let (at, cid) = scopes.block(named: scope, after: scopes.readsPrefix) else { continue }
             if at == path, try await storage.store.hasExecutedBlock(cid, at: at) { return false }
         }
-        for scope in try await storage.broker.retainedScopes(prefix: scopes.bodyPrefix) {
-            guard let (at, cid) = scopes.block(named: scope), at == path, cid != tip else { continue }
-            if try await storage.store.hasExecutedBlock(cid, at: at), !(try await storage.store.isGenesis(cid, at: at)) {
+        for cid in try storage.stores.opened(at: path)?.blocks() ?? [] where cid != tip {
+            if try await storage.store.hasExecutedBlock(cid, at: path), !(try await storage.store.isGenesis(cid, at: path)) {
                 return false
             }
         }

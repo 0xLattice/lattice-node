@@ -55,7 +55,9 @@ final class AbsentContentTests: XCTestCase {
     }
 
     private func empty(_ host: TestNode) {
-        try? FileManager.default.removeItem(at: host.configuration.storagePath.appendingPathComponent("volumes"))
+        for directory in ["volumes", "blocks"] {
+            try? FileManager.default.removeItem(at: host.configuration.storagePath.appendingPathComponent(directory))
+        }
     }
 
     /// A node whose Volume stores were emptied (its state, in `state.db`,
@@ -303,7 +305,8 @@ final class AbsentContentTests: XCTestCase {
     func testRetainingKeepsWhatIsHeldAndIgnoresWhatIsNot() async throws {
         let node = try host(keyByte: 0x63)
         let storage = try await NodeStorage.openWhenFree(configuration: node.configuration)
-        let genesis = node.configuration.nexusGenesisCID
+        // A constant the node's store holds.
+        let genesis = LatticeState.emptyHeader.rawCID
         let absent = try VolumeImpl<ChainSpec>(node: ChainSpec(
             maxNumberOfTransactionsPerBlock: 7, maxStateGrowth: 7, premine: 0,
             targetBlockTime: 7, initialReward: 7, halvingInterval: 7, halfLife: 7

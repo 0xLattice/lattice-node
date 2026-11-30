@@ -309,13 +309,9 @@ final class HostChainsRuntimeTests: XCTestCase {
             _ = try await twoBlocks(follower.runtime, Self.alpha)
             await follower.runtime.stop()
         }
-        do {
-            let storage = try await NodeStorage.openWhenFree(configuration: try NodeConfiguration(
-                chainPath: ["Nexus"], storagePath: directory, privateKeyHex: String(repeating: "8a", count: 32)
-            ))
-            let bodies = try await storage.broker.retainedScopes(prefix: storage.scopes.bodyPrefix + "Nexus/Alpha:")
-            try await storage.broker.releaseRetainedScopes(bodies)
-        }
+        // Alpha's block store went; its facts did not.
+        let blocks = directory.appendingPathComponent("blocks").appendingPathComponent(VolumeStores.fileName(Self.alpha))
+        for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: blocks.path + suffix) }
         XCTAssertTrue(Self.holdsAlpha(layout), "a create of Alpha is refused: this node holds it")
 
         _ = try await start(keyByte: 0x8a, hosted: [], storagePath: directory)

@@ -70,9 +70,8 @@ public actor NodeStorage: ContentSource, Fetcher, VolumeStorer {
     public nonisolated let configuration: StoreConfiguration
 
     package nonisolated let store: NodeStore
-    package nonisolated let bundles: VolumeBundleCache
-    /// One Volume store per hosted chain (`VolumeStores`). The root's also
-    /// holds the mempool's pins.
+    /// A block store per hosted chain and the node's own Volume store
+    /// (`VolumeStores`), which holds the mempool's pins.
     package nonisolated let stores: VolumeStores
     /// Verified content finished sessions took from peers, in memory.
     package nonisolated let readCache: ReadCache
@@ -95,7 +94,6 @@ public actor NodeStorage: ContentSource, Fetcher, VolumeStorer {
     private init(
         configuration: StoreConfiguration,
         store: NodeStore,
-        bundles: VolumeBundleCache,
         stores: VolumeStores,
         retentionScope: String,
         durableMempoolOwner: String,
@@ -104,7 +102,6 @@ public actor NodeStorage: ContentSource, Fetcher, VolumeStorer {
     ) {
         self.configuration = configuration
         self.store = store
-        self.bundles = bundles
         self.stores = stores
         self.readCache = ReadCache(maximumBytes: configuration.resourcePolicy.maximumCachedContentBytes)
         self.retentionScope = retentionScope
@@ -122,7 +119,6 @@ public actor NodeStorage: ContentSource, Fetcher, VolumeStorer {
         return NodeStorage(
             configuration: configuration,
             store: recovered.store,
-            bundles: VolumeBundleCache(directory: configuration.storagePath),
             stores: recovered.stores,
             retentionScope: recovered.retentionScope,
             durableMempoolOwner: recovered.durableMempoolOwner,

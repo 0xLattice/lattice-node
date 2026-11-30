@@ -16,6 +16,11 @@ package struct NodeMetadataRow: NodeStoreRecord {
 }
 
 extension NodeStore {
+    /// Epoch 54: each hosted chain's block bodies are in a block store of
+    /// its own, `blocks/<chain>.db` (`BlockStore`), rows appended with one
+    /// index by CID; the node's own content is in `volumes/node.db`; the
+    /// bundle cache (`volume-bundles.db`) and the body scopes are gone
+    /// (node design §4.9d).
     /// Epoch 53: facts are DAG-CBOR and kept once through their block's
     /// `accepted_blocks` row, not a second index by id (node design §4.9d).
     /// Epoch 52: each hosted chain's state is in this store, by position
@@ -41,7 +46,7 @@ extension NodeStore {
     /// Epoch 46: weighed header material and credited child proofs live in
     /// this store, written with their facts. Older stores must be wiped; Nexus
     /// deterministically recreates the configured exact genesis.
-    package static let currentSchemaEpoch: Int64 = 53
+    package static let currentSchemaEpoch: Int64 = 54
 
     package static func validateMetadata(
         in database: NodeSQLite,

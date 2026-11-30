@@ -46,7 +46,7 @@ package enum BootRecovery {
         // Content stays only because a scope names it. What none does (a
         // write a crash cut short, a pool entry of the last run) goes now,
         // while nothing is being stored.
-        try await stores.stores.sweep()
+        _ = try await stores.broker.sweep()
         logLine("lattice-node: boot recovery done in \(seconds(started.duration(to: .now)))")
         return Result(
             store: stores.store,
@@ -171,26 +171,41 @@ package enum BootRecovery {
         try await broker.advanceRetainedRoots(scope: liveMempoolOwner, roots: [])
     }
 
-    /// Stage 7: the configured Nexus genesis, whole: its content stored and
-    /// retained whenever the store lacks its block, and for an empty journal
-    /// its executed batch journaled. Every node holds it; nothing later can
-    /// supply its block's own node, which has no header record.
+    /// Stage 7: the configured Nexus genesis, whole: its body (its own
+    /// Volume and its transactions') a block of the root chain's block
+    /// store, never let go of, and the rest it names (its spec, the empty
+    /// state) retained in the node's store, whenever the store lacks its
+    /// block; and for an empty journal its executed batch journaled. Every
+    /// node holds it; nothing later can supply its block's own node, which
+    /// has no header record.
     private static func seedNexusGenesis(
         _ stores: Stores,
         configuration: StoreConfiguration
     ) async throws {
         let seeded = try await stores.store.hasStagedImports()
-        if seeded, await stores.broker.hasVolume(root: configuration.nexusGenesisCID) { return }
+        let blocks = try stores.stores.store(at: configuration.chainPath)
+        if seeded, blocks.holds(block: configuration.nexusGenesisCID) { return }
         let genesis = try await NexusGenesis.create(fetcher: stores.localFetcher)
         guard try NexusGenesis.verifyGenesis(genesis) else {
             throw NodeStorageError.invalidNexusGenesis
         }
         let header = try BlockHeader(node: genesis.block)
         // Content first: bootstrap resolves the genesis's spec, children and
-        // body from the store.
-        let storage = NodeImportStorage(storage: stores.broker)
-        try await header.storeBlock(fetcher: stores.localFetcher, storer: storage)
-        try await storage.commit()
+        // body from the stores.
+        let walked = NodeImportStorage(storage: nil, keepsVolumes: true)
+        try await header.storeBlock(fetcher: stores.localFetcher, storer: walked)
+        let volumes = await walked.takeVolumes()
+        try await stores.broker.storeVolumesLocal(volumes)
+        let body = Set([header.rawCID] + (try await NodeStorage.carriedTransactionIDs(
+            ofBlock: header.rawCID, fetcher: stores.localFetcher
+        )))
+        let rest = volumes.map(\.volume.root).filter { !body.contains($0) }.sorted()
+        try blocks.store([BlockStore.Block(
+            cid: header.rawCID, volumes: volumes.map(\.volume).filter { body.contains($0.root) }, rules: rest
+        )])
+        // The body's copy in the node's store is named by no scope: the
+        // sweep after this stage removes it.
+        try await stores.broker.mergeRetainedRoots(scope: stores.retentionScope, roots: rest)
         let booted = await ChainTree.bootstrap(
             genesis: header,
             fetcher: stores.localFetcher,
@@ -199,9 +214,6 @@ package enum BootRecovery {
         guard case .success(let boot) = booted else {
             throw NodeStorageError.invalidNexusGenesis
         }
-        try await storage.commit()
-        let roots = await storage.takeStoredVolumeRoots()
-        try await stores.broker.mergeRetainedRoots(scope: stores.retentionScope, roots: roots)
         guard !seeded else { return }
         // Its state goes into the root chain's rows with its facts.
         var state: StateStep?

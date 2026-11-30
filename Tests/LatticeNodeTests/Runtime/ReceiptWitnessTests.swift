@@ -145,10 +145,10 @@ final class ReceiptWitnessTests: XCTestCase {
         try await eventually("the producer lets go of the rest of the state the withdrawal names") {
             (try? await block.parentState.resolveRecursive(fetcher: local)) == nil
         }
-        let pinned = try await storage.broker(at: Self.alpha).retainedRoots(scope: storage.scopes.body(withdrawalBlock, at: Self.alpha))
+        let pinned = try XCTUnwrap(storage.body(withdrawalBlock, at: Self.alpha))
         let witness = await storage.receiptWitness(of: BlockHeader(rawCID: withdrawalBlock), fetcher: local).map(\.root)
         XCTAssertFalse(witness.isEmpty)
-        XCTAssertTrue(Set(witness).isSubset(of: Set(pinned)), "the witness is pinned with the body")
+        XCTAssertTrue(Set(witness).isSubset(of: Set(pinned)), "the witness is kept with the body")
         let bundle = await storage.volumeBundle(withdrawalBlock)
         XCTAssertTrue(Set(witness).isSubset(of: Set(bundle)), "and served with it")
         // A witness that cannot be read when the block is stored fails it,
@@ -232,21 +232,11 @@ final class ReceiptWitnessTests: XCTestCase {
         try await eventually("the follower executes Alpha past the withdrawal", within: .seconds(60)) {
             (await followerAlpha.readSnapshot().height ?? 0) >= alphaHeight
         }
-        // It stored the witness as part of the body it fetched, and on
-        // `none` let go of both once the block was no longer its tip.
-        let row = followerStorage.bundles.bundle(root: withdrawalBlock)
-        let missing = Set(witness).subtracting(row ?? [])
-        var held: [String: Bool] = [:]
-        for root in missing { held[root] = await followerStorage.stores.anyChain.hasVolume(root: root) }
-        XCTAssertTrue(
-            missing.isEmpty,
-            "the follower stored the witness with the body: bundle row \(row.map { "of \($0.count) roots" } ?? "absent"), "
-                + "missing \(missing.count) of \(witness.count) witness roots, held here \(held)"
-        )
+        // With the anchored state gone here and at its peer, it executed
+        // the withdrawal from the witness its body carried; on `none` it
+        // lets go of both once the block is no longer its tip.
         try await eventually("the follower lets go of the old body and its witness") {
-            try await followerStorage.broker.retainedRoots(
-                scope: followerStorage.scopes.body(withdrawalBlock, at: Self.alpha)
-            ).isEmpty
+            followerStorage.body(withdrawalBlock, at: Self.alpha) == nil
         }
         await followerRuntime.stop()
         await runtime.stop()

@@ -335,7 +335,7 @@ final class StateWindowTests: XCTestCase {
             try await eventually("the node executes the producer's blocks") { runtime.published.value?.actOnTip == tip }
             try await eventually("the state is the tip's", passes: runtime) { try await self.settled(storage, at: tip, window: 2) }
             await runtime.stop()
-            try await storage.stores.sweep()
+            _ = try await storage.broker.sweep()
             let whole = try await stateNodes(of: tip, in: storage)
             XCTAssertNotNil(whole, "the tip's whole state is held")
         }
@@ -663,7 +663,7 @@ final class StateWindowTests: XCTestCase {
                 try await self.settled(storage, at: alphaTip, path: Self.alpha, window: 2)
             }
             await runtime.stop()
-            try await storage.stores.sweep()
+            _ = try await storage.broker.sweep()
         }
         await producerRuntime.stop()
         let alone = try host(keyByte: 0xd6, storageDirectory: node.configuration.storagePath, state: .recent, stateWindow: 2, hosted: true)
@@ -729,20 +729,20 @@ final class StateWindowTests: XCTestCase {
             (try? await storage.broker.retainedScopes(prefix: storage.scopes.readsPrefix))?.isEmpty == true
         }
         await producerRuntime.stop()
-        try await storage.stores.sweep()
-        let rules = try await storage.broker(at: Self.alpha).retainedRoots(scope: storage.scopes.rules(at: Self.alpha))
-        XCTAssertTrue(rules.contains(moduleCID), "the policy module is kept with the chain")
+        _ = try await storage.broker.sweep()
+        let rules = try await storage.broker.retainedRoots(scope: storage.scopes.rules(at: Self.alpha))
+        XCTAssertTrue(rules.contains(moduleCID), "the policy module is kept for the chain")
         XCTAssertTrue(rules.contains(specCID), "and its spec")
-        let held = await (try storage.broker(at: Self.alpha)).hasVolume(root: moduleCID)
+        let held = await storage.broker.hasVolume(root: moduleCID)
         XCTAssertTrue(held, "the module is held with no peer")
         let nexusRules = try await storage.broker.retainedRoots(scope: storage.scopes.rules(at: ["Nexus"]))
         XCTAssertFalse(nexusRules.isEmpty, "Nexus keeps its spec too")
 
         try await runtime.host([])
-        try await eventually("a chain no longer hosted keeps no store, so no rules") {
+        try await eventually("a chain no longer hosted keeps no store, and no rules") {
             storage.stores.opened(at: Self.alpha) == nil
         }
-        try await storage.stores.sweep()
+        _ = try await storage.broker.sweep()
         let kept = await storage.stores.anyChain.hasVolume(root: moduleCID)
         XCTAssertFalse(kept, "its policy module goes")
         await runtime.stop()

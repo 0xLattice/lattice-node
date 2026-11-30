@@ -25,18 +25,12 @@ final class BundledBlockFetchTests: XCTestCase {
     private var overlayClient: (ivy: Ivy, host: AuthenticatedPeer)?
 
     private func storage(
-        keyByte: UInt8, brokenCache: Bool = false, resourcePolicy: NodeResourcePolicy = .default
+        keyByte: UInt8, resourcePolicy: NodeResourcePolicy = .default
     ) async throws -> NodeStorage {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
             "lattice-bundled-fetch-\(UUID().uuidString)", isDirectory: true
         )
         addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
-        if brokenCache {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try Data(repeating: 0x5A, count: 8_192).write(
-                to: directory.appendingPathComponent(VolumeBundleCache.fileName)
-            )
-        }
         return try await NodeStorage.openWhenFree(configuration: try NodeConfiguration(
             chainPath: ["Nexus"],
             storagePath: directory,
@@ -163,23 +157,20 @@ final class BundledBlockFetchTests: XCTestCase {
         let recorded = await producer.volumeBundle(cid)
         XCTAssertEqual(recorded.first, cid)
         XCTAssertFalse(recorded.contains(chain.transfer.prevState.rawCID))
-        // A block stored with no record (genesis, as every block stored
-        // before bundles were) has its bundle walked from local content, once.
+        // The genesis every node seeds is a stored block too: its bundle is
+        // every root it names, each held.
         let genesis = NexusGenesis.expectedBlockHash
-        XCTAssertNil(producer.bundles.bundle(root: genesis))
-        let walked = await producer.volumeBundle(genesis)
-        XCTAssertEqual(walked.first, genesis)
-        XCTAssertGreaterThan(walked.count, 1)
-        for root in walked {
+        let seeded = await producer.volumeBundle(genesis)
+        XCTAssertEqual(seeded.first, genesis)
+        XCTAssertGreaterThan(seeded.count, 1)
+        for root in seeded {
             let held = await producer.volume(root)
             XCTAssertNotNil(held, root)
         }
-        XCTAssertEqual(producer.bundles.bundle(root: genesis), walked)
-        // A root that is no block bundles only itself, and nothing is recorded.
+        // A root that is no block bundles only itself.
         let body = chain.transactions[0].body.rawCID
         let alone = await producer.volumeBundle(body)
         XCTAssertEqual(alone, [body])
-        XCTAssertNil(producer.bundles.bundle(root: body))
         let missingPreState = await joiner.volume(chain.transfer.prevState.rawCID)
         XCTAssertNil(missingPreState)
 
@@ -768,44 +759,6 @@ final class BundledBlockFetchTests: XCTestCase {
         XCTAssertEqual(Set(stored), Set(recorded))
         let bundles = await requests.bundles
         XCTAssertEqual(bundles, [cid])
-    }
-
-    /// A cache that cannot be opened costs recorded bundles and nothing else.
-    func testABrokenBundleCacheStopsNeitherBootNorMiningNorFetching() async throws {
-        let producer = try await storage(keyByte: 0x5F, brokenCache: true)
-        let joiner = try await storage(keyByte: 0x60, brokenCache: true)
-        let cid = try BlockHeader(node: try await transferChain(by: producer).transfer).rawCID
-        XCTAssertNil(producer.bundles.bundle(root: cid))
-        // Unrecorded, the bundle is still walked from local content.
-        let walked = await producer.volumeBundle(cid)
-        XCTAssertEqual(walked.first, cid)
-        let requests = Requests()
-        let stored = try await joiner.fetchChainBody(cid, remote: remote(producer, requests: requests))
-        XCTAssertEqual(Set(stored), Set(walked))
-        let volumes = await requests.volumes
-        XCTAssertEqual(volumes, [])
-    }
-
-    /// A cache that opens and then cannot be written costs the record and
-    /// nothing else: the fetched block is stored whole.
-    func testABundleCacheThatCannotBeWrittenLeavesAFetchedBlockStored() async throws {
-        let producer = try await storage(keyByte: 0x64)
-        let joiner = try await storage(keyByte: 0x65)
-        let cid = try BlockHeader(node: try await transferChain(by: producer).transfer).rawCID
-        let recorded = await producer.volumeBundle(cid)
-        try NodeSQLite(
-            path: joiner.configuration.storagePath.appendingPathComponent(VolumeBundleCache.fileName).path
-        ).execute("DROP TABLE volume_bundles")
-
-        let stored = try await joiner.fetchChainBody(cid, remote: remote(producer, requests: Requests()))
-        try await joiner.storeValidBlock(cid, at: ["Nexus"], from: Self.held(joiner))
-
-        XCTAssertEqual(Set(stored), Set(recorded))
-        XCTAssertNil(joiner.bundles.bundle(root: cid))
-        for root in recorded {
-            let held = await joiner.volume(root)
-            XCTAssertNotNil(held, root)
-        }
     }
 
     /// A body fetched once is connected from memory: the connect's read,
