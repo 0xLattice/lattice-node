@@ -2029,6 +2029,22 @@ separate files would change little for them, and the CID-keyed ones
 also give up the one atomic commit a step makes across chains (§4.9c),
 which SQLite's log does not span. Not done; the growth is recorded.
 
+**Generic code specialized across modules (measured on macOS, four-chain
+sync, profiled).** 15.7% of busy CPU was the Swift runtime instantiating
+generic types (`swift_getGenericMetadata`): the trie that every path
+resolution and Volume store walks (`ArrayTrie<Value>`, over
+`TrieDictionary<Value>`) was compiled in its own package and called with
+cashew's and Lattice's types, so it ran unspecialized and built its node
+types' metadata on each call. Full cross-module optimization
+(`-cross-module-optimization`) removed it (CPU 12.1–12.2 → 10.8–10.9 s)
+but cannot ship: as a build-wide flag it breaks the release link on macOS
+(swift-argument-parser) and on Linux, and SwiftPM refuses it in a
+dependency's manifest. The same effect, by declaration: TrieDictionary
+0.0.10 and ArrayTrie 1.0.2 make their bodies `@inlinable` (internal types
+and stored properties `@usableFromInline`), no API change. CPU 12.14–12.22
+→ 10.99–11.10 s (−9%), wall 4.78 → 4.74–4.77 s, generic metadata 15.7% →
+3.8% of busy samples. cashew, the rest, would gain about 1% more.
+
 ### 4.10 Workers and scheduling
 
 **What.** `max(1, processors − 1)` workers; three queues served strictly in
