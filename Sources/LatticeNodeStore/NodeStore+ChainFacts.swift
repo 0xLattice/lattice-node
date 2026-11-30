@@ -1,3 +1,4 @@
+import Crypto
 import Foundation
 import Lattice
 import LatticeNodeCore
@@ -41,9 +42,7 @@ extension NodeStore {
     @discardableResult
     package func stageNodeFacts(_ levels: [NodeFactBatch], logID: String) throws -> [ChainPath] {
         struct PreparedRow {
-            let facts: [(id: Data, payload: Data)]
-            let blocks: [AcceptedBlockRecord]
-            let validated: [String]
+            let facts: [(fact: ChainFact, payload: Data)]
         }
         struct PreparedLevel {
             let path: String
@@ -67,16 +66,7 @@ extension NodeStore {
             }
             var rows: [PreparedRow] = []
             for batch in level.facts {
-                let validated = batch.facts.compactMap { fact -> String? in
-                    guard case .validation(let validation) = fact else { return nil }
-                    return validation.blockHash
-                }
-                let facts = try batch.facts.map { (try Self.encode($0.id), try Self.encode($0)) }
-                rows.append(PreparedRow(
-                    facts: facts,
-                    blocks: try Self.acceptedBlocks(in: batch),
-                    validated: validated
-                ))
+                rows.append(PreparedRow(facts: try batch.facts.map { ($0, try Self.encode($0)) }))
             }
             return PreparedLevel(
                 path: level.path.joined(separator: "/"),
@@ -105,43 +95,11 @@ extension NodeStore {
                 for row in level.rows {
                     var added = false
                     for (ord, fact) in row.facts.enumerated() {
-                        if try database.execute(
-                            "INSERT INTO admission_facts (chain_path, seq, ord, fact_id, payload) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (chain_path, fact_id) DO NOTHING",
-                            params: [
-                                .text(level.path), .int(seq + 1), .int(Int64(ord)),
-                                .blob(fact.id), .blob(fact.payload),
-                            ]
-                        ) == 1 {
-                            added = true
-                            continue
-                        }
-                        guard let existing = try database.row(
-                            ImportFactRow.self,
-                            "SELECT payload FROM admission_facts WHERE chain_path = ?1 AND fact_id = ?2",
-                            params: [.text(level.path), .blob(fact.id)]
-                        ) else {
-                            throw NodeStoreError.corrupt("an admission fact was neither stored nor held")
-                        }
-                        guard try existing.payload == fact.payload else {
-                            throw NodeStoreError.conflictingImportFact
-                        }
+                        if try Self.stage(
+                            fact.fact, payload: fact.payload, at: level.path, seq: seq + 1, ord: Int64(ord), in: database
+                        ) { added = true }
                     }
                     if added { seq += 1 }
-                    try persistAcceptedBlockRows(
-                        row.blocks,
-                        at: level.path,
-                        admissionSequence: max(seq, 1),
-                        status: .header
-                    )
-                    for cid in row.validated {
-                        try database.execute(
-                            "UPDATE accepted_blocks SET validated = ?1 WHERE chain_path = ?2 AND block_cid = ?3 AND validated = ?4",
-                            params: [
-                                BlockStatus.executed.sqlValue, .text(level.path),
-                                .text(cid), BlockStatus.header.sqlValue,
-                            ]
-                        )
-                    }
                 }
                 // An empty log id is an ended cursor: the peer does not run
                 // this level (`StreamPage` with no log). It is a valid state.
@@ -170,12 +128,91 @@ extension NodeStore {
         }
     }
 
+    /// Stages `fact` as the `ord`th of the level's batch `seq`, unless the
+    /// level holds it: true when it was added. Whether it is held is read
+    /// from its block's `accepted_blocks` row, which a block fact makes and
+    /// each later fact of the block updates, in the same page while they
+    /// come together. A block fact stated again must be the held one,
+    /// byte for byte. Every fact but a block fact names a block the level
+    /// weighed first.
+    private static func stage(
+        _ fact: ChainFact, payload: Data, at path: String, seq: Int64, ord: Int64, in database: NodeSQLite
+    ) throws -> Bool {
+        let block: String = switch fact {
+        case .block(let fact): fact.blockHash
+        case .work(let fact): fact.blockHash
+        case .validation(let fact): fact.blockHash
+        case .exclusion(let fact): fact.blockHash
+        }
+        let held = try database.row(
+            AcceptedBlockRow.self,
+            "SELECT admission_seq, fact_ord, validated, excluded, works FROM accepted_blocks WHERE chain_path = ?1 AND block_cid = ?2",
+            params: [.text(path), .text(block)]
+        )
+        let update: (sql: String, value: NodeSQLiteValue)
+        switch fact {
+        case .block(let blockFact):
+            if let held {
+                let stated = try database.row(
+                    ImportFactRow.self,
+                    "SELECT payload FROM admission_facts WHERE chain_path = ?1 AND seq = ?2 AND ord = ?3",
+                    params: [.text(path), .int(try held.admissionSequence), .int(try held.factOrdinal)]
+                )
+                guard let stated else { throw NodeStoreError.corrupt("a block's row names a fact the log lacks") }
+                guard try stated.payload == payload else { throw NodeStoreError.conflictingImportFact }
+                return false
+            }
+            try append(payload, at: path, seq: seq, ord: ord, in: database)
+            try database.execute(
+                "INSERT INTO accepted_blocks (chain_path, block_cid, parent_cid, admission_seq, fact_ord, validated) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params: [
+                    .text(path), .text(block), blockFact.parentBlockHash.map(NodeSQLiteValue.text) ?? .null,
+                    .int(seq), .int(ord), BlockStatus.header.sqlValue,
+                ]
+            )
+            return true
+        case .validation:
+            guard let held else { throw NodeStoreError.corrupt("a validation names a block its chain has not weighed") }
+            guard try held.status == .header else { return false }
+            update = ("validated", BlockStatus.executed.sqlValue)
+        case .exclusion:
+            guard let held else { throw NodeStoreError.corrupt("an exclusion names a block its chain has not weighed") }
+            guard try !held.excluded else { return false }
+            update = ("excluded", .int(1))
+        case .work:
+            guard let held else { throw NodeStoreError.corrupt("work names a block its chain has not weighed") }
+            let digest = Data(SHA256.hash(data: try encode(fact.id)))
+            let works = try held.works
+            guard !stride(from: 0, to: works.count, by: digest.count).contains(where: {
+                works[works.startIndex + $0 ..< works.startIndex + $0 + digest.count] == digest
+            }) else { return false }
+            update = ("works", .blob(works + digest))
+        }
+        try append(payload, at: path, seq: seq, ord: ord, in: database)
+        try database.execute(
+            "UPDATE accepted_blocks SET \(update.sql) = ?1 WHERE chain_path = ?2 AND block_cid = ?3",
+            params: [update.value, .text(path), .text(block)]
+        )
+        return true
+    }
+
+    private static func append(_ payload: Data, at path: String, seq: Int64, ord: Int64, in database: NodeSQLite) throws {
+        try database.execute(
+            "INSERT INTO admission_facts (chain_path, seq, ord, payload) VALUES (?1, ?2, ?3, ?4)",
+            params: [.text(path), .int(seq), .int(ord), .blob(payload)]
+        )
+    }
+
     /// The executed block's fact, which names the state it produced.
     package func blockFact(_ blockCID: String, at chainPath: [String]) throws -> ChainBlockFact? {
         guard let row = try database.row(
             ImportFactRow.self,
-            "SELECT payload FROM admission_facts WHERE chain_path = ?1 AND fact_id = ?2",
-            params: [.text(chainPath.joined(separator: "/")), .blob(try Self.encode(ChainFactID.block(blockCID)))]
+            """
+            SELECT f.payload FROM accepted_blocks a JOIN admission_facts f
+              ON f.chain_path = a.chain_path AND f.seq = a.admission_seq AND f.ord = a.fact_ord
+            WHERE a.chain_path = ?1 AND a.block_cid = ?2
+            """,
+            params: [.text(chainPath.joined(separator: "/")), .text(blockCID)]
         ), case .block(let fact) = try Self.decode(ChainFact.self, from: try row.payload) else { return nil }
         return fact
     }

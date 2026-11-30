@@ -272,9 +272,11 @@ verdict: a block parks and is asked for again, and a template is not built.
 
 ### Recovery
 
-`state.db` keeps each fact once, by id, with the level's staged batch that
-first held it and its place in that batch: the block index Bitcoin keeps
-for good. Facts are never deleted. A block fact carries no state diff; the
+`state.db` keeps each fact once, in DAG-CBOR, with the level's staged
+batch that first held it and its place in that batch: the block index
+Bitcoin keeps for good. A fact is known to be held through its block's
+`accepted_blocks` row (where its block fact is, whether it was executed or
+excluded, the work held), not a second index by id. Facts are never deleted. A block fact carries no state diff; the
 undo data is `state_recent`, kept for the state window.
 
 At a start:

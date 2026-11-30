@@ -68,8 +68,8 @@ final class SafetyNetCorruptStoreTests: XCTestCase {
     private static let refusedAsCorrupt: [Damage] = [
         Damage(
             table: "admission_facts", column: "payload",
-            description: "malformed JSON in one fact",
-            sql: ["UPDATE admission_facts SET payload = X'00' WHERE fact_id = (SELECT MIN(fact_id) FROM admission_facts)"]
+            description: "a fact that does not decode",
+            sql: ["UPDATE admission_facts SET payload = X'00' WHERE (seq, ord) = (SELECT seq, ord FROM admission_facts ORDER BY chain_path, seq, ord LIMIT 1)"]
         ),
     ]
 

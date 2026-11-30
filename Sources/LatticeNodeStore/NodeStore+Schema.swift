@@ -16,6 +16,8 @@ package struct NodeMetadataRow: NodeStoreRecord {
 }
 
 extension NodeStore {
+    /// Epoch 53: facts are DAG-CBOR and kept once through their block's
+    /// `accepted_blocks` row, not a second index by id (node design §4.9d).
     /// Epoch 52: each hosted chain's state is in this store, by position
     /// and, for the window, by hash (`state_nodes`, `state_recent`,
     /// `state_tips`), moved with each step's facts; the Volume stores no
@@ -39,7 +41,7 @@ extension NodeStore {
     /// Epoch 46: weighed header material and credited child proofs live in
     /// this store, written with their facts. Older stores must be wiped; Nexus
     /// deterministically recreates the configured exact genesis.
-    package static let currentSchemaEpoch: Int64 = 52
+    package static let currentSchemaEpoch: Int64 = 53
 
     package static func validateMetadata(
         in database: NodeSQLite,
@@ -110,29 +112,26 @@ extension NodeStore {
                 ]
             )
             try createDataTables(in: database)
-            try recordFactFormat(in: database)
         }
     }
 
     private static func createDataTables(in database: NodeSQLite) throws {
-        // Every fact once, by id (`UNIQUE`), kept forever. `seq` is the
-        // level's staged batch that first held it and `ord` its place in
-        // that batch: a level reads back as one key range in its weigh
-        // order, and appends at its end. A row is stored whole in its
-        // b-tree page up to about 1,000 bytes: a block fact, without its
-        // state diff, is about 750. The exception is a parent block that
-        // commits many children: each adds about 85 bytes, so a Nexus/testnet
-        // block fact with about 13 is about 1.75 KB and overflows (about a
-        // tenth of that chain's rows).
+        // Every fact once, kept forever, in the order the level took it:
+        // `seq` is the level's staged batch that first held it and `ord`
+        // its place in that batch, so a level reads back as one key range
+        // and appends at its end. Payloads are DAG-CBOR. A fact is kept
+        // once through its block's `accepted_blocks` row, which names the
+        // block fact's place, whether the block was executed or excluded,
+        // and the work contributions held (each a 32-byte digest of its
+        // id): no second index by id, which cost a random insert a fact
+        // (node design §4.9d).
         try database.execute("""
             CREATE TABLE IF NOT EXISTS admission_facts (
                 chain_path TEXT NOT NULL,
                 seq INTEGER NOT NULL,
                 ord INTEGER NOT NULL,
-                fact_id BLOB NOT NULL,
                 payload BLOB NOT NULL,
-                PRIMARY KEY (chain_path, seq, ord),
-                UNIQUE (chain_path, fact_id)
+                PRIMARY KEY (chain_path, seq, ord)
             ) WITHOUT ROWID
             """)
         try database.execute("""
@@ -141,7 +140,10 @@ extension NodeStore {
                 block_cid TEXT NOT NULL,
                 parent_cid TEXT,
                 admission_seq INTEGER NOT NULL,
+                fact_ord INTEGER NOT NULL,
                 validated INTEGER NOT NULL DEFAULT \(BlockStatus.executed.rawValue),
+                excluded INTEGER NOT NULL DEFAULT 0,
+                works BLOB NOT NULL DEFAULT x'',
                 PRIMARY KEY (chain_path, block_cid)
             ) WITHOUT ROWID
             """)
@@ -167,6 +169,10 @@ extension NodeStore {
                 PRIMARY KEY (chain_path, peer_key)
             ) WITHOUT ROWID
             """)
+        // The evidence tables keep their rowid: their rows (a block node is
+        // about 800 bytes) append in rowid order and only the narrow index by
+        // CID takes random keys. Stored by CID with no rowid, each insert
+        // split a page of large rows: headers wrote four times as much.
         try database.execute(
             "CREATE TABLE IF NOT EXISTS headers (cid TEXT PRIMARY KEY, block BLOB NOT NULL, children_cid TEXT NOT NULL)"
         )

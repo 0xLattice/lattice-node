@@ -12,7 +12,7 @@ package enum NodeStoreError: Error, Equatable, LocalizedError {
     /// A column of one row could not be read as the type its table declares
     /// for it (missing, NULL where required, wrong storage class, or outside
     /// the accessor's domain). Semantic corruption (index and batch disagree,
-    /// a JSON payload fails to decode, an attachment is missing) stays
+    /// a fact's payload fails to decode, an attachment is missing) stays
     /// `corrupt`.
     case malformedRow(table: String, column: String)
 
@@ -100,7 +100,6 @@ package actor NodeStore {
             guard tableNames == Self.expectedTables else {
                 throw NodeStoreError.wipeRequired("schema tables are missing or unexpected")
             }
-            try Self.migrateFactFormat(in: database)
         }
         try database.configureDurability()
 
@@ -110,15 +109,14 @@ package actor NodeStore {
     }
 
 
+    /// What the store keeps of a Codable value: its DAG-CBOR encoding.
     package static func encode<T: Encodable>(_ value: T) throws -> Data {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return try encoder.encode(value)
+        try DagCBOR.encode(value)
     }
 
-    package static func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
+    package static func decode<T: Codable>(_ type: T.Type, from data: Data) throws -> T {
         do {
-            return try JSONDecoder().decode(type, from: data)
+            return try DagCBOR.decode(type, from: data)
         } catch {
             throw NodeStoreError.corrupt(String(describing: error))
         }

@@ -1,5 +1,7 @@
 import Foundation
 import Lattice
+import LatticeNodeCore
+@testable import LatticeBlockTree
 @testable import LatticeNode
 import LatticeNodeAPI
 import XCTest
@@ -38,10 +40,7 @@ final class ChainCreationTests: XCTestCase {
         let layout = try root()
         let storage = layout.chainDirectory(for: ChainAddress.nexus)
         try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
-        let store = try NodeStore(databasePath: NodeStore.databasePath(storage: storage), nexusGenesisCID: "genesis")
-        try await store.persistAcceptedBlockRows(
-            [AcceptedBlockRecord(blockCID: "block-a", parentCID: nil)], at: "Nexus/A", admissionSequence: 1, status: .header
-        )
+        try await writeOneBlock(at: "Nexus/A", storage: storage)
         XCTAssertTrue(try NodeStore.holdsBlocks(of: "Nexus/A", storage: storage))
         XCTAssertFalse(try NodeStore.holdsBlocks(of: "Nexus/B", storage: storage))
         XCTAssertThrowsError(try ChainCreation.create(HostedChain(path: "Nexus/A", spec: spec), layout: layout)) {
@@ -70,9 +69,10 @@ final class ChainCreationTests: XCTestCase {
     /// Opens the store, records one block of `chain`, and closes it.
     private func writeOneBlock(at chain: String, storage: URL) async throws {
         let store = try NodeStore(databasePath: NodeStore.databasePath(storage: storage), nexusGenesisCID: "genesis")
-        try await store.persistAcceptedBlockRows(
-            [AcceptedBlockRecord(blockCID: "block-a", parentCID: nil)], at: chain, admissionSequence: 1, status: .header
-        )
+        try await store.stageChainFacts([BlockImportBatch(facts: [.block(ChainBlockFact(
+            blockHash: "block-a", parentBlockHash: nil, blockHeight: 0, postStateCID: "post", prevStateCID: "prev",
+            parentStateCID: nil, specCID: "spec", target: "target", nextTarget: "target", timestamp: 0
+        ))])], logID: "log", at: chain.split(separator: "/").map(String.init))
     }
 
     /// A store that cannot be read refuses the creation: it might hold the

@@ -2,8 +2,8 @@ import Foundation
 import Lattice
 import LatticeNodeCore
 
-/// `admission_facts`: one fact, kept once by id, with the staged batch that
-/// first held it.
+/// `admission_facts`: one fact, kept once (through its block's
+/// `accepted_blocks` row), with the staged batch that first held it.
 package struct ImportFactRow: NodeStoreRecord {
     package static let table = "admission_facts"
     private let row: Row
