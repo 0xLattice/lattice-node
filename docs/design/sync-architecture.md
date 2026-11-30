@@ -174,8 +174,11 @@ first solved through the loop's existing inputs and effects.
 
 ## Store layout
 
-> **Target, not adopted.** The node stores state as content-addressed trie
-> nodes in one Volume store per hosted chain, kept by retention scopes and
+> **Superseded in part.** The node stores state by path and by hash in
+> `state.db` ([Node design §4.9c](node-design.md#49c-decision-current-state-by-position-recent-state-by-hash-phase-4))
+> and block bodies in a block store per hosted chain (§4.9d). This section
+> described the layout before that: state as content-addressed trie nodes
+> in one Volume store per hosted chain, kept by retention scopes and
 > counts ([Node architecture](../architecture.md#storage-and-recovery)).
 > [Node design §4.9b](node-design.md#49b-storage-three-requirements-one-mechanism-phase-4-analysis)
 > compared this layout with that one and chose a Volume store per chain;

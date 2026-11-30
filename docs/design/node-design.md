@@ -1812,20 +1812,19 @@ change; what an older peer receives does not change.
 
 **Decisions.**
 
-1. *Bodies in a node-owned table, one row per Volume, appended.* Each
-   chain's file holds `volumes (seq, block, root, bytes)`, `seq` the
-   rowid, one row per Volume of a stored block in its existing serialized
-   encoding, the block's Volumes at consecutive `seq`. A bundle is a range
-   read; one Volume is one row. No custom record format and no offset
-   table: a row is what a Volume is today on the wire. A transaction two
-   blocks carry is a row of each: each block owns its copy, nothing counts
-   references (principle 2).
-2. *One narrow index by entry.* `entries (digest, seq)`, one row per
-   entry, the digest the CID's 32 bytes (§4.12's identifier), not unique,
-   so either copy answers. It is the only random-key insert a body makes:
-   about 3 a block here, against about 12. It answers every read the node
-   makes now, by root or by entry, with or without a block; nothing reads
-   through a block it may not know.
+1. *Bodies in a node-owned table, one row per entry, appended.* Each
+   chain's file holds `content (seq, cid, bytes)`, `seq` the rowid: a
+   stored block's Volumes, its own first, each Volume's root row first and
+   naming its last, the block's first row naming its last and the roots its
+   bundle serves beside them. A bundle and a Volume are range reads; an
+   entry is one row, read with no decoding. No record format and no offset
+   table. A transaction two blocks carry is a row of each: each block owns
+   its copy, nothing counts references (principle 2).
+2. *One narrow index by entry.* `content_by_cid (cid)`, the CID's 32-byte
+   digest (as the state's rows and VolumeBroker key it), not unique, so
+   either copy answers. It is the only random-key insert a body makes. It
+   answers every read the node makes now, by root or by entry, with or
+   without a block; nothing reads through a block it may not know.
 3. *The bundle cache goes.* A block's Volumes are its rows; the bundle
    served is the same roots as today, the rules (spec and policy module
    roots) appended as now, so an older peer receives what it does.
@@ -1943,6 +1942,24 @@ other fact of that block (Lattice's `admissionFacts`, `exclusionFacts` and
 `addWork` each check the block is held); a fact of a block the level never
 weighed is refused as corrupt and stops the node, where it used to
 append.
+
+**Result, stage 2 (schema epoch 54, measured on macOS, three runs).** Each
+hosted chain's bodies are a `BlockStore`, `blocks/<chain>.db`: one row per
+entry, appended, a block's together and each Volume's root first, with one
+index by CID (`content_by_cid`); the node's own content (constants, specs
+and policy modules, pins, the mempool's) is `volumes/node.db`; the bundle
+cache, the per-chain VolumeBroker files and the body scopes are gone, and a
+block's rows name the rules its bundle serves. Written 539 → 279–281 MiB
+(643 at the start of §4.9d: −57%), 31.4 KB a block; bodies 316 → 56 MiB.
+CPU 13.6–14.0 → 12.7 s, wall 5.4–5.6 → 5.1 s, disk 79 → 48 MiB. The target,
+30 KB a block, is missed by 5%. The largest table left is `accepted_blocks`
+(72 MiB): a block's row is touched by its weigh, its execution and its work
+in different commits, a page each; the block's status kept in the facts'
+own log, appended, is the next lever. Two findings on the way: a pin an
+owner released was advanced away, which leaves what no scope names for the
+next start's sweep (the mempool's transactions); it is released now, which
+deletes it then. And the Nexus genesis is a block of the root chain's block
+store, seeded at boot, so its bundle is served with no walk.
 
 ### 4.10 Workers and scheduling
 
@@ -2321,10 +2338,11 @@ compatibility or correctness.
   change; then the docs and what the profile asks of Lattice and
   VolumeBroker.
 - Store chain history written once, in order, one record per block
-  (§4.9d): measure commits and pages first and set the target from them;
-  then facts (the id index goes, DAG-CBOR payloads); then bodies (a
-  node-owned table per chain, one row per Volume, one narrow index by
-  entry; the bundle cache, the per-chain broker and the body scopes go).
+  (§4.9d): done. Facts (the id index went, DAG-CBOR payloads), then bodies
+  (a block store per chain, rows appended, one index by CID; the bundle
+  cache, the per-chain broker and the body scopes went): 72 → 31 KB
+  written a block. Next: a block's status in the facts' log, not an
+  updated row.
 
 *Exit:* a simpler storage model with measured benefits and a written recovery
 contract.

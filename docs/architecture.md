@@ -34,7 +34,8 @@ The process has:
 - one identity;
 - one Ivy overlay;
 - one serial runtime loop;
-- one fact database (`state.db`) and one Volume store per hosted chain;
+- one fact database (`state.db`), one block store per hosted chain and the
+  node's own Volume store;
 - one loopback operator HTTP listener, and optionally a remote operator
   listener and a public read listener ([HTTP API](rpc-api.md)).
 
@@ -133,8 +134,8 @@ contract and the table of jobs are in
 ## Storage and recovery
 
 `NodeStorage` is the runtime's storage gateway. It owns one tree-wide
-`NodeStore`, the shared `DiskBroker`, retained-root scopes, and the durable
-local mempool journal. Facts, accepted-block indexes and stream cursors
+`NodeStore`, a block store per hosted chain, the node's own `DiskBroker`
+with its retained-root scopes, and the durable local mempool journal. Facts, accepted-block indexes and stream cursors
 carry their absolute chain path.
 
 ### Files
@@ -142,10 +143,10 @@ carry their absolute chain path.
 ```text
 <storage>/
   state.db             facts, headers, child proofs, indexes, cursors, each chain's state, local mempool
-  volumes/<hash>.db    each hosted chain's content (bodies, rules) and retained roots, named by the
-                       SHA-256 of its path (the root's
-                       also holds the constants, the operator's pins and the mempool's)
-  volume-bundles.db    cache: per block, the Volume roots served together
+  blocks/<hash>.db     each hosted chain's block bodies (`BlockStore`), named by the SHA-256 of
+                       its path: rows appended, a block's together, one index by CID
+  volumes/node.db      the node's own content and retained roots: constants, specs and policy
+                       modules, the operator's pins and the mempool's
 ```
 
 Weighed header material and credited child proofs live in `state.db` beside
@@ -153,12 +154,12 @@ the facts that reference them. A sync header can arrive before the full
 block Volume, so this data cannot be inserted into the immutable Volume
 store as though it were a complete boundary.
 
-`volume-bundles.db` is a cache and no part of the recovery unit: nothing but
-bundle serving reads it, a node runs without it, and it may be deleted while
-the node is stopped.
+A block's rows name the roots its bundle serves: there is no bundle cache.
+A block is stored once; a transaction two blocks carry is a row of each,
+and letting go of a block deletes its rows alone.
 
-There are no storage migrations. `state.db` and `volumes/` are one recovery
-unit and must be wiped together when the schema changes. The operator's
+There are no storage migrations. `state.db`, `blocks/` and `volumes/` are
+one recovery unit and must be wiped together when the schema changes. The operator's
 view of these files is in [Storage](storage.md).
 
 ### Write order
@@ -166,8 +167,8 @@ view of these files is in [Storage](storage.md).
 Persistence is content-first: referenced Volumes become durable before the
 fact transaction that names them.
 
-1. One admission's Volumes are one transaction of their chain's Volume
-   store, then retained. An admission is a block's Volumes once its
+1. One admission's body is one transaction of its chain's block store, after
+   its spec and policy modules in the node's store. An admission is a block's Volumes once its
    execution found it valid or it was mined here.
 2. The complete `NodeBatch` then commits in one SQLite transaction across
    every affected chain path, including each path's headers, child proofs

@@ -84,8 +84,8 @@ authority nor a special parent/child network role.
 
 One `state.db` transaction records every level touched by a `NodeBatch`,
 along with their stream cursors, incomplete header boundaries and child
-proofs. Each hosted chain's Volume store under `volumes/` retains its
-content. Recovery replays path-keyed immutable facts and recomputes fork
+proofs. Each hosted chain's block store under `blocks/` holds its block
+bodies, and `volumes/node.db` the node's own content. Recovery replays path-keyed immutable facts and recomputes fork
 choice; it does not restore remote certificates.
 
 Keep the one process identity stable and back it up separately from the
