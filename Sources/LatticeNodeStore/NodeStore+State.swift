@@ -127,7 +127,7 @@ extension NodeStore {
         let key = stateKey(cid)
         var found: Data?
         for sql in [
-            "SELECT node FROM state_nodes WHERE chain = ?1 AND cid = ?2 LIMIT 1",
+            "SELECT node FROM state_nodes INDEXED BY state_nodes_by_cid WHERE chain = ?1 AND cid = ?2 LIMIT 1",
             "SELECT node FROM state_recent WHERE chain = ?1 AND cid = ?2",
         ] {
             try database.forEach(sql, params: [.text(chain), key]) { found = $0.blob(0) }
@@ -138,12 +138,18 @@ extension NodeStore {
 
     /// The node `cid` of any of `chains`, in order, read on the store's read
     /// connection: what every read by CID of state asks first.
+    /// One statement asks every chain and both tables: a CID fixes its
+    /// bytes, so any chain's copy is the one.
     package nonisolated func stateNode(_ cid: String, chains: [ChainPath]) -> Data? {
         if let held = Self.emptyState[cid] { return held }
-        for chain in chains {
-            if let held = try? Self.stateNode(cid, chain: chain.joined(separator: "/"), in: reads) { return held }
-        }
-        return nil
+        guard !chains.isEmpty else { return nil }
+        let names = (0..<chains.count).map { "?\($0 + 2)" }.joined(separator: ", ")
+        var found: Data?
+        try? reads.forEach(
+            "SELECT node FROM state_nodes INDEXED BY state_nodes_by_cid WHERE cid = ?1 AND chain IN (\(names)) UNION ALL SELECT node FROM state_recent WHERE cid = ?1 AND chain IN (\(names)) LIMIT 1",
+            params: [Self.stateKey(cid)] + chains.map { .text($0.joined(separator: "/")) }
+        ) { found = $0.blob(0) }
+        return found
     }
 
     /// The block each chain's rows are the state of.
@@ -158,12 +164,12 @@ extension NodeStore {
     }
 
     /// Nodes read from peers for a move short of them (a state below the
-    /// window, a row lost), kept by hash at `height` so the next move finds
-    /// them.
+    /// window, a row lost) to a tip at `height`, kept by hash so the next
+    /// move finds them.
     package func keepStateNodes(_ nodes: [(cid: String, bytes: Data)], at chain: ChainPath, height: UInt64) throws {
         let chain = chain.joined(separator: "/")
         try database.transaction {
-            try Self.keepRecent(nodes, chain: chain, height: height, in: database)
+            try Self.keepRecent(nodes, chain: chain, height: height + 1, in: database)
         }
     }
 
@@ -182,49 +188,59 @@ extension NodeStore {
         let source: (String) throws -> Data? = { cid in
             try emptyState[cid] ?? stateNode(cid, chain: chain, in: database)
         }
+        // A node kept by hash is tagged with the height after the last
+        // state that holds it: what the rows replace, with the height after
+        // the marker's; a state off the rows' chain, with the height after
+        // its own.
         let marked = try database.query(
-            "SELECT block, root FROM state_tips WHERE chain = ?1", params: [.text(chain)]
+            "SELECT block, height, root FROM state_tips WHERE chain = ?1", params: [.text(chain)]
         ).first
         var root = marked?["root"]?.textValue
         var block = marked?["block"]?.textValue
+        var height = marked?["height"]?.intValue.map { UInt64($0) }
         for executed in step.executed {
             let tip = StateTip(block: executed.block, height: executed.height, root: executed.state.rawCID)
             if root == nil || root == executed.prevState {
-                try apply(try StatePaths.move(rows, to: executed.state, source: source), at: chain, tip: tip, in: database)
-                (root, block) = (tip.root, tip.block)
+                let changes = try StatePaths.move(rows, to: executed.state, source: source)
+                try apply(changes, at: chain, tip: tip, replacedAt: (height ?? tip.height) + 1, in: database)
+                (root, block, height) = (tip.root, tip.block, tip.height)
             } else {
                 try keepRecent(
-                    try StatePaths.loadedNodes(of: executed.state), chain: chain, height: executed.height, in: database
+                    try StatePaths.loadedNodes(of: executed.state), chain: chain, height: executed.height + 1, in: database
                 )
             }
         }
         guard let tip = step.tip else { return true }
-        var reached = true
         if root != tip.root || block != tip.block {
             do {
                 // Another block of the same state moves the marker alone.
                 let changes = root == tip.root ? [] : try StatePaths.move(rows, to: LatticeStateHeader(rawCID: tip.root), source: source)
-                try apply(changes, at: chain, tip: tip, in: database)
+                try apply(changes, at: chain, tip: tip, replacedAt: (height ?? tip.height) + 1, in: database)
             } catch StatePaths.Failure.missing(_) {
-                reached = false
+                // Nothing kept by hash goes while the rows are short of
+                // their tip: a fill's nodes wait for the move that reads them.
+                return false
             }
         }
         // The window counts the tip: its states are the tip's and the
-        // `window - 1` below it, so what a block at or below
-        // `tip - window + 1` replaced is in none of them.
+        // `window - 1` below it, so a node tagged at or below
+        // `tip - window + 1` is in none of them.
         if let window = step.window, tip.height + 2 > window {
             try database.execute(
                 "DELETE FROM state_recent WHERE chain = ?1 AND height < ?2",
                 params: [.text(chain), .int(Int64(clamping: tip.height + 2 - window))]
             )
         }
-        return reached
+        return true
     }
 
-    /// `changes` applied to `chain`'s rows: each row a change replaces or
-    /// clears is kept by hash at `tip`'s height first.
-    private static func apply(_ changes: [StatePaths.Change], at chain: String, tip: StateTip, in database: NodeSQLite) throws {
-        let height = NodeSQLiteValue.int(Int64(clamping: tip.height))
+    /// `changes` applied to `chain`'s rows, moving them to `tip`: each row
+    /// a change replaces or clears is kept by hash, tagged `replacedAt`,
+    /// first.
+    private static func apply(
+        _ changes: [StatePaths.Change], at chain: String, tip: StateTip, replacedAt: UInt64, in database: NodeSQLite
+    ) throws {
+        let height = NodeSQLiteValue.int(Int64(clamping: replacedAt))
         for change in changes {
             switch change {
             case .put(let path, let cid, let bytes):
@@ -250,7 +266,7 @@ extension NodeStore {
         }
         try database.execute(
             "INSERT INTO state_tips (chain, block, height, root) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (chain) DO UPDATE SET block = excluded.block, height = excluded.height, root = excluded.root",
-            params: [.text(chain), .text(tip.block), height, .text(tip.root)]
+            params: [.text(chain), .text(tip.block), .int(Int64(clamping: tip.height)), .text(tip.root)]
         )
     }
 
