@@ -1105,9 +1105,9 @@ state and its marker together.
 
 | File | Holds | Settings |
 |---|---|---|
-| `state.db` (schema epoch 52) | facts (kept forever), accepted blocks, headers, child indexes, proofs, stream cursors, the local mempool journal, each hosted chain's state by position and its window's by hash (§4.9c), the weigh log id | WAL, `synchronous=FULL`; one writer, one reader; the store's actor on its own serial queue |
-| `volumes/<hash>.db` | one per hosted chain, named by the SHA-256 of its path: its content by hash (bodies, transactions, receipt sidecars, its rules) and its retention scopes; the root's also the constants, specs, policy modules, pins and the mempool's (VolumeBroker 10.3.6) | WAL, `synchronous=FULL` |
-| `volume-bundles.db` | a cache of which Volumes a block's bundle holds | WAL, `synchronous=NORMAL`; may be deleted |
+| `state.db` (schema epoch 55) | facts (kept forever), accepted blocks, headers, child indexes, proofs, stream cursors, the local mempool journal, each hosted chain's state by position and its window's by hash (§4.9c), the weigh log id | WAL, `synchronous=FULL`, a checkpoint every 10,000 pages; one writer, one reader; the store's actor on its own serial queue |
+| `blocks/<hash>.db` | one per hosted chain, named by the SHA-256 of its path: its block bodies (each block's Volumes: its own, its transactions', its receipt witness's), rows appended, one index by CID (`BlockStore`, §4.9d) | WAL, `synchronous=FULL`; one writer, one reader |
+| `volumes/node.db` | the node's own content by hash: constants, specs and policy modules, reads awaiting execution, operator pins, the mempool's; with retention scopes (VolumeBroker) | WAL, `synchronous=FULL` |
 
 A different schema epoch, genesis or set of tables means "wipe required".
 
@@ -1987,6 +1987,16 @@ outcome 7 asks; a `state.db` per chain is the lever if it grows further.
 each), before §4.9d (76476444) against stage 3.** CPU 2.98–3.02 → 2.76–2.77
 ms a block (−8%), written 72 → 25.8 KB a block, peak memory 138–139 → 119–120
 MiB, kept 85 → 63 MiB.
+
+**The checkpoint interval (measured on macOS, four-chain sync).** SQLite
+copies the log into `state.db` every 1,000 pages by default, and a page
+the steps change again and again (an index's, a table's tail) is copied at
+each. By interval, written in all and to `state.db` itself: 1,000 pages
+224 and 58 MiB; 4,000, 206 and 41; 10,000, 199 and 34; 30,000 never
+checkpointed in the run (not a saving, a deferral). `state.db` takes
+10,000 (about 40 MiB of log, kept at that size: disk 51 → 77 MiB), −11%
+written, CPU and wall unchanged. The block stores keep the default: their
+rows are written once, and a later copy only defers it.
 
 ### 4.10 Workers and scheduling
 
