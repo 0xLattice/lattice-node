@@ -184,7 +184,14 @@ package enum BootRecovery {
     ) async throws {
         let seeded = try await stores.store.hasStagedImports()
         let blocks = try stores.stores.store(at: configuration.chainPath)
-        if seeded, blocks.holds(block: configuration.nexusGenesisCID) { return }
+        // Held whole: its block in the root chain's block store, and the
+        // spec it names in the node's. A block whose bytes are damaged is
+        // left as found: what reads it checks them.
+        if seeded, blocks.holds(block: configuration.nexusGenesisCID) {
+            guard let bytes = await blocks.fetchDataLocal(cid: configuration.nexusGenesisCID),
+                  let block = Block(data: bytes) else { return }
+            if await stores.broker.hasVolume(root: block.spec.rawCID) { return }
+        }
         let genesis = try await NexusGenesis.create(fetcher: stores.localFetcher)
         guard try NexusGenesis.verifyGenesis(genesis) else {
             throw NodeStorageError.invalidNexusGenesis
@@ -195,17 +202,20 @@ package enum BootRecovery {
         let walked = NodeImportStorage(storage: nil, keepsVolumes: true)
         try await header.storeBlock(fetcher: stores.localFetcher, storer: walked)
         let volumes = await walked.takeVolumes()
-        try await stores.broker.storeVolumesLocal(volumes)
+        var entries: [String: Data] = [:]
+        for volume in volumes { entries.merge(volume.volume.entries) { first, _ in first } }
         let body = Set([header.rawCID] + (try await NodeStorage.carriedTransactionIDs(
-            ofBlock: header.rawCID, fetcher: stores.localFetcher
+            ofBlock: header.rawCID, fetcher: CoalescingFetcher(InMemoryContentSource(entries))
         )))
         let rest = volumes.map(\.volume.root).filter { !body.contains($0) }.sorted()
+        // What the node keeps of it, stored and retained at once, before
+        // the block: a crash between leaves the block to seed again.
+        try await stores.broker.storeVolumesLocal(
+            volumes.filter { !body.contains($0.volume.root) }, retaining: [stores.retentionScope: rest]
+        )
         try blocks.store([BlockStore.Block(
             cid: header.rawCID, volumes: volumes.map(\.volume).filter { body.contains($0.root) }, rules: rest
         )])
-        // The body's copy in the node's store is named by no scope: the
-        // sweep after this stage removes it.
-        try await stores.broker.mergeRetainedRoots(scope: stores.retentionScope, roots: rest)
         let booted = await ChainTree.bootstrap(
             genesis: header,
             fetcher: stores.localFetcher,

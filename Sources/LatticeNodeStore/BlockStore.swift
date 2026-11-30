@@ -36,13 +36,15 @@ package final class BlockStore: Sendable {
         let writer = try NodeSQLite(path: path)
         try writer.configureDurability()
         try writer.transaction {
+            // `seq` is never reused (AUTOINCREMENT): a read of a block let
+            // go of finds nothing, never a later block's rows.
             // `volume_end` on a Volume's root row, the seq of its last;
             // `block_end` and `rules` on a block's first row (its own
             // Volume's root), the seq of its last row and the roots its
             // bundle names beside its rows.
             try writer.execute("""
                 CREATE TABLE IF NOT EXISTS content (
-                    seq INTEGER PRIMARY KEY,
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT,
                     cid BLOB NOT NULL,
                     bytes BLOB NOT NULL,
                     volume_end INTEGER,
@@ -78,11 +80,16 @@ package final class BlockStore: Sendable {
                 for block in blocks where try Self.blockRow(block.cid, in: database) == nil {
                     // A block's rows begin with its own Volume, which is
                     // what finds them.
-                    guard let own = block.volumes.first(where: { $0.root == block.cid }) else { continue }
+                    guard let own = block.volumes.first(where: { $0.root == block.cid }) else {
+                        throw NodeStoreError.corrupt("block \(block.cid) stored without its own Volume")
+                    }
                     let volumes = [own] + block.volumes.filter { $0.root != block.cid }.sorted { $0.root < $1.root }
                     var first: Int64?
                     for volume in volumes {
-                        let root = try Self.append(volume.root, volume.entries[volume.root] ?? Data(), in: database)
+                        guard let bytes = volume.entries[volume.root] else {
+                            throw NodeStoreError.corrupt("Volume \(volume.root) stored without its root")
+                        }
+                        let root = try Self.append(volume.root, bytes, in: database)
                         if first == nil { first = root }
                         var last = root
                         for (cid, bytes) in volume.entries.sorted(by: { $0.key < $1.key }) where cid != volume.root {
@@ -92,10 +99,9 @@ package final class BlockStore: Sendable {
                             "UPDATE content SET volume_end = ?1 WHERE seq = ?2", params: [.int(last), .int(root)]
                         )
                     }
-                    guard let first else { continue }
                     try database.execute(
                         "UPDATE content SET block_end = (SELECT MAX(seq) FROM content), rules = ?1 WHERE seq = ?2",
-                        params: [block.rules.isEmpty ? .null : .text(block.rules.sorted().joined(separator: " ")), .int(first)]
+                        params: [block.rules.isEmpty ? .null : .text(block.rules.sorted().joined(separator: " ")), .int(first ?? 0)]
                     )
                 }
             }
@@ -160,9 +166,19 @@ package final class BlockStore: Sendable {
         return found
     }
 
+    /// One query a batch of up to 500.
     package func fetchDataLocal(cids: Set<String>) async -> [String: Data] {
         var found: [String: Data] = [:]
-        for cid in cids { if let bytes = await fetchDataLocal(cid: cid) { found[cid] = bytes } }
+        let all = Array(cids)
+        for start in stride(from: 0, to: all.count, by: 500) {
+            let chunk = all[start..<min(start + 500, all.count)]
+            let marks = (1...chunk.count).map { "?\($0)" }.joined(separator: ", ")
+            try? reader.forEach(
+                "SELECT cid, bytes FROM content WHERE cid IN (\(marks))", params: chunk.map(Self.key)
+            ) { row in
+                if let cid = Self.cid(row.value(0)), let bytes = row.blob(1) { found[cid] = bytes }
+            }
+        }
         return found
     }
 

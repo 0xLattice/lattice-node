@@ -139,7 +139,9 @@ extension NodeStorage {
                 throw NodeStorageError.missingMaterializedVolume(root)
             }
             guard let validated = try? ValidatedVolume(validating: volume) else { throw NodeStorageError.invalidVolume(root) }
-            try await broker.storeVolumesLocal([validated])
+            // Stored and pinned at once: no release comes between.
+            try await broker.storeVolumesLocal([validated], retaining: [scopes.operatorPins: [root]])
+            return
         }
         try await broker.mergeRetainedRoots(scope: scopes.operatorPins, roots: [root])
     }
