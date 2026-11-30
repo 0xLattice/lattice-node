@@ -17,8 +17,7 @@ package struct NodeMetadataRow: NodeStoreRecord {
 
 extension NodeStore {
     /// Epoch 53: facts are DAG-CBOR and kept once through their block's
-    /// `accepted_blocks` row, not a second index by id; the evidence tables
-    /// are keyed by CID with no rowid (node design §4.9d).
+    /// `accepted_blocks` row, not a second index by id (node design §4.9d).
     /// Epoch 52: each hosted chain's state is in this store, by position
     /// and, for the window, by hash (`state_nodes`, `state_recent`,
     /// `state_tips`), moved with each step's facts; the Volume stores no
@@ -170,21 +169,25 @@ extension NodeStore {
                 PRIMARY KEY (chain_path, peer_key)
             ) WITHOUT ROWID
             """)
+        // The evidence tables keep their rowid: their rows (a block node is
+        // about 800 bytes) append in rowid order and only the narrow index by
+        // CID takes random keys. Stored by CID with no rowid, each insert
+        // split a page of large rows: headers wrote four times as much.
         try database.execute(
-            "CREATE TABLE IF NOT EXISTS headers (cid TEXT PRIMARY KEY, block BLOB NOT NULL, children_cid TEXT NOT NULL) WITHOUT ROWID"
+            "CREATE TABLE IF NOT EXISTS headers (cid TEXT PRIMARY KEY, block BLOB NOT NULL, children_cid TEXT NOT NULL)"
         )
         try database.execute(
-            "CREATE TABLE IF NOT EXISTS child_indexes (cid TEXT PRIMARY KEY, bytes BLOB NOT NULL) WITHOUT ROWID"
+            "CREATE TABLE IF NOT EXISTS child_indexes (cid TEXT PRIMARY KEY, bytes BLOB NOT NULL)"
         )
         // A credited proof names its entries by CID: the block nodes and
         // child indexes `headers` and `child_indexes` hold are read from
         // there, and only the rest (a carrier's node and child index when
         // no level weighed it) is kept in `proof_entries`, once per CID.
         try database.execute(
-            "CREATE TABLE IF NOT EXISTS child_proofs (chain TEXT NOT NULL, child TEXT NOT NULL, root TEXT NOT NULL, entries TEXT NOT NULL, PRIMARY KEY (chain, child, root)) WITHOUT ROWID"
+            "CREATE TABLE IF NOT EXISTS child_proofs (chain TEXT NOT NULL, child TEXT NOT NULL, root TEXT NOT NULL, entries TEXT NOT NULL, PRIMARY KEY (chain, child, root))"
         )
         try database.execute(
-            "CREATE TABLE IF NOT EXISTS proof_entries (cid TEXT PRIMARY KEY, bytes BLOB NOT NULL) WITHOUT ROWID"
+            "CREATE TABLE IF NOT EXISTS proof_entries (cid TEXT PRIMARY KEY, bytes BLOB NOT NULL)"
         )
         try createStateTables(in: database)
     }
