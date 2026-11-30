@@ -33,6 +33,9 @@ on:
       blocks:
         description: "Blocks to record (Alpha's height; with ratio 1, about Nexus's, at most 2160); empty for the default"
         default: ""
+      build_flags:
+        description: "Flags for a second build of each commit, run beside the plain one (e.g. -Xswiftc -cross-module-optimization); empty for none"
+        default: ""
 
 env:
   LATTICE_FORBID_DEFAULT_PEERS: "1"
@@ -51,6 +54,9 @@ env:
   HOSTED: ${{ inputs.hosted }}
   RATIO: ${{ inputs.ratio }}
   BLOCKS: ${{ inputs.blocks }}
+  # Optional: each commit also built with these flags, run in the same job
+  # (its own directory, bench-<sha>-flags), so the two compare on one host.
+  FLAGS: ${{ inputs.build_flags }}
 
 jobs:
   benchmark:
@@ -72,14 +78,18 @@ jobs:
           echo "nproc: $(nproc); follower on CPUs '$FOLLOWER_CPUS', server on '$SERVER_CPUS'" | tee -a "$GITHUB_STEP_SUMMARY"
           for ref in $REFS; do
             sha=$(git rev-parse "$ref")
-            for workers in $WORKER_COUNTS; do
-              if [ -n "$HOSTED$RATIO$BLOCKS" ]; then
-                label="h${HOSTED:-all}-r${RATIO:-34}-b${BLOCKS:-3000}"
-                DATA="$RUNNER_TEMP/bench-$sha/data/$label" TAG="$label-w$workers" \
-                  Benchmarks/sync/native.sh "$RUNNER_TEMP/bench-$sha" "$workers" "$REPEATS" "$sha"
-              else
-                Benchmarks/sync/native.sh "$RUNNER_TEMP/bench-$sha" "$workers" "$REPEATS" "$sha"
-              fi
+            for variant in plain ${FLAGS:+flags}; do
+              dir="$RUNNER_TEMP/bench-$sha"; flags=""
+              [ "$variant" = flags ] && { dir="$dir-flags"; flags="$FLAGS"; }
+              for workers in $WORKER_COUNTS; do
+                if [ -n "$HOSTED$RATIO$BLOCKS" ]; then
+                  label="h${HOSTED:-all}-r${RATIO:-34}-b${BLOCKS:-3000}"
+                  BUILD_FLAGS="$flags" DATA="$dir/data/$label" TAG="$label-w$workers" \
+                    Benchmarks/sync/native.sh "$dir" "$workers" "$REPEATS" "$sha"
+                else
+                  BUILD_FLAGS="$flags" Benchmarks/sync/native.sh "$dir" "$workers" "$REPEATS" "$sha"
+                fi
+              done
             done
           done
 
@@ -90,8 +100,10 @@ jobs:
             echo '## Sync benchmark on Linux'
             for ref in $REFS; do
               sha=$(git rev-parse "$ref")
-              echo "### $ref ($sha)"
-              python3 Benchmarks/sync/report.py "$RUNNER_TEMP"/bench-"$sha"/runs/* || true
+              for suffix in "" ${FLAGS:+-flags}; do
+                echo "### $ref ($sha)${suffix:+ built with: $FLAGS}"
+                python3 Benchmarks/sync/report.py "$RUNNER_TEMP"/bench-"$sha$suffix"/runs/* || true
+              done
             done
           } | tee -a "$GITHUB_STEP_SUMMARY"
           mkdir -p "$RUNNER_TEMP/out"

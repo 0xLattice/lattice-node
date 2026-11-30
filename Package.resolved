@@ -6,8 +6,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/0xLattice/ArrayTrie.git",
       "state" : {
-        "revision" : "8f8d3aacbd86999fffeebd60a0e89a423a41a8dc",
-        "version" : "1.0.1"
+        "revision" : "5489e7978ec9fee508978398a208bf9034144316",
+        "version" : "1.0.2"
       }
     },
     {
@@ -373,10 +373,10 @@
     {
       "identity" : "triedictionary",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/adalinxx/TrieDictionary.git",
+      "location" : "https://github.com/0xLattice/TrieDictionary.git",
       "state" : {
-        "revision" : "3ee63e31eb7d53cf56a5e7786e6671a7c4e422f5",
-        "version" : "0.0.9"
+        "revision" : "dafca6b0dd6b5dc6909c5c4245c13488cc819583",
+        "version" : "0.0.10"
       }
     },
     {
