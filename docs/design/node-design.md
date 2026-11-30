@@ -58,6 +58,7 @@
   - [4.9a Decision: receipt proofs travel with the child block](#49a-decision-receipt-proofs-travel-with-the-child-block)
   - [4.9b Storage: three requirements, one mechanism (Phase 4 analysis)](#49b-storage-three-requirements-one-mechanism-phase-4-analysis)
   - [4.9c Decision: current state by position, recent state by hash (Phase 4)](#49c-decision-current-state-by-position-recent-state-by-hash-phase-4)
+  - [4.9d Redesign: chain history written once, in order, one record per block](#49d-redesign-chain-history-written-once-in-order-one-record-per-block)
   - [4.10 Workers and scheduling](#410-workers-and-scheduling)
   - [4.11 Mempool and the operator's promises](#411-mempool-and-the-operators-promises)
   - [4.12 Representation: identifiers and wire format](#412-representation-identifiers-and-wire-format)
@@ -1747,6 +1748,181 @@ current state with a best-block marker, and undo data per block is its
 history. Erigon and Reth keep per-block changesets and prune by height,
 which is what `state_recent`'s height index does.
 
+### 4.9d Redesign: chain history written once, in order, one record per block
+
+**Why.** §4.9c made state cheap. Measured after it (macOS, four-chain
+sync, schema epoch 52, writes by table and index), the node writes about
+650 MiB, 72 KB a block, to keep about 25 MiB of content:
+
+| What | Content kept | Written | Share | Random-key inserts (from the schemas) |
+|---|---|---|---|---|
+| Block bodies in the chains' Volume stores | 7.8 MiB (27,576 entries in 9,398 Volumes) | ~260 MiB | 40% | per entry 3 (`cas_data`'s key, `volume_entries`'s key, `idx_ve_cid`), per Volume 3 (`volume_metadata`, two `retained_roots` indexes): about 12 a block |
+| Facts and the block index in `state.db` | 9.4 MiB of facts (27,270: block, work, validation; JSON, ~350 B each), 7.2 MiB of headers | ~300 MiB | 47% | the facts' id index (`UNIQUE (chain_path, fact_id)`, a JSON id of ~130 B), `accepted_blocks`, `headers`, `child_indexes`, `child_proofs`, `proof_entries`: about 7 a block |
+| `volume-bundles.db`, a cache of each block's Volume roots | — | 67 MiB | 10% | 1 |
+| State (§4.9c) | 0.1 MiB current, ~0.3 MiB kept by hash | ~26 MiB | 4% | — |
+
+Everything but state is history: written once, never changed. It costs 25
+times its size, and not from the inserts alone: 20 random inserts, a page
+each, logged and checkpointed, would be about 160 KB a block, and 72 KB is
+measured, so commits already share pages. What a commit costs is the pages
+it dirties, in every B-tree and every file it touches, written to the log
+and again at the checkpoint (`synchronous=FULL`). A step touches a chain's
+Volume store, `volume-bundles.db` and `state.db`, and in them a dozen
+B-trees, most at random keys. So the levers are fewer B-trees and files
+a commit touches, keys that land on the tail page, and fewer bytes. That is
+outcome 7 (cost), and outcome 6: the body's bookkeeping is the last user of
+VolumeBroker's retention, and `volume-bundles.db` is a second copy of what
+a block holds.
+
+**First measurement, then the target.** The model above is not yet
+measured: blocks per commit, pages per commit by B-tree, and the
+checkpoint's share on the bench. Stage 0 below measures them, and the
+target is set from the floor they give (§1 sets no number for disk
+written). For reference, 4 times the bytes kept would be about 11 KB a
+block; state alone, after §4.9c, is 2.8 KB a block.
+
+**How others store history.**
+
+| Client | Bodies | Index | Lookups by hash | Notes |
+|---|---|---|---|---|
+| Bitcoin Core | appended to `blk*.dat` in arrival order; undo in `rev*.dat` | one block-index record a block (LevelDB), file and offset | block by hash; transactions only with `-txindex` | pruning deletes whole old files; blocks its index never recorded stay in the files |
+| geth | recent in the key-value store; the freezer (ancient store) appends canonical blocks 90,000 deep to flat tables indexed by number | number → hash, hash → number | block by hash; transaction lookup index, which it also prunes | freezer files compressed (snappy) |
+| Reth, Erigon | static files (segments by block range) for headers, bodies, receipts; MDBX for the hot part | by number; segment offsets | hash → number tables, built in sorted batches (ETL) so their pages are written once | one transaction a stage |
+| This node | each Volume, and each entry, its own rows in a hash-keyed B-tree, plus retention scopes and a bundle cache | — | every entry by CID | 25× its content |
+
+Common to all: data that never changes is appended in the order it comes;
+the one index by hash a lookup needs is narrow; nothing is
+reference-counted; a block's parts are stored together.
+
+**What the node requires of it.** Peers ask for a Volume by its root CID
+(`volumeRequest`) or for a block's bundle (`volumeBundleRequest`); "node
+protocol messages never request arbitrary CID selections" (protocol.md,
+content exchange), and a bundle may fall back to the root alone. The
+node's own reads are by entry CID, with no block named: every
+`ContentSource` read (`StoreReads.fetch`), and with it a transaction's
+body, the transaction and child indexes, a stored block executed again
+after a start or a reorg, and the bundle walk; `ReadCache` is an index by
+entry too. Some of those read only the local store and have no peer to
+fall back to. So every entry stays readable by its CID; the index that
+answers it is what gets narrow. Consensus bytes and the wire do not
+change; what an older peer receives does not change.
+
+**Decisions.**
+
+1. *Bodies in a node-owned table, one row per Volume, appended.* Each
+   chain's file holds `volumes (seq, block, root, bytes)`, `seq` the
+   rowid, one row per Volume of a stored block in its existing serialized
+   encoding, the block's Volumes at consecutive `seq`. A bundle is a range
+   read; one Volume is one row. No custom record format and no offset
+   table: a row is what a Volume is today on the wire. A transaction two
+   blocks carry is a row of each: each block owns its copy, nothing counts
+   references (principle 2).
+2. *One narrow index by entry.* `entries (digest, seq)`, one row per
+   entry, the digest the CID's 32 bytes (§4.12's identifier), not unique,
+   so either copy answers. It is the only random-key insert a body makes:
+   about 3 a block here, against about 12. It answers every read the node
+   makes now, by root or by entry, with or without a block; nothing reads
+   through a block it may not know.
+3. *The bundle cache goes.* A block's Volumes are its rows; the bundle
+   served is the same roots as today, the rules (spec and policy module
+   roots) appended as now, so an older peer receives what it does.
+4. *The per-chain broker goes.* A chain's file is the two tables above,
+   SQLite through `NodeSQLite`, the same file per chain as §4.9b (the
+   cause it removed, random keys shared across chains, stays removed).
+   The chain's rules (specs, policy modules) and everything else that is
+   the node's (constants, the Nexus genesis, pins, the mempool's journal)
+   live in the root broker, where child genesis specs already go.
+   `volumes/<chain>.db`'s broker schema, its retention scopes, the body
+   and reads scopes and their sweeps go. VolumeBroker stays for the node's
+   own, rarely written content.
+5. *Retention by row, with today's rules.* `blockBodies: none` deletes a
+   block's rows when today's working set lets it go (`Retention`); an
+   excluded block's rows go whatever the setting; a genesis's never.
+   Deleting a block reads its rows for their entries' digests and deletes
+   those index rows: random deletes, one per entry, on `none` only.
+6. *Write order unchanged; nothing deleted at a start.* Content first,
+   then facts (§4.7, §4.9b's gate decision). A body is stored in its
+   chain's file before any fact names it, and some never get a fact soon:
+   a mined block, a carried child block, a child block built for an
+   author. So a start deletes nothing; a store is idempotent on
+   `(block, root)`, so a body stored again after a crash is a no-op. A
+   body no fact names and no rule keeps goes with today's rule (the
+   working set on `none`), as Bitcoin keeps blocks its index never
+   recorded.
+7. *Facts: the log stays, its second index goes, and it is binary.* The
+   log is already keyed `(chain_path, seq, ord)` and appends. What goes:
+   - `UNIQUE (chain_path, fact_id)`, a JSON id at a random key in every
+     fact. A block, validation or exclusion fact is deduplicated through
+     its block's `accepted_blocks` row, which gains the block fact's
+     position and two flags; a restated block fact is compared with the
+     row at that position, as today. A work fact through
+     `(chain, block digest, grind id)`, one narrow row, at most one per
+     contribution.
+   - JSON: facts and their payloads encode in DAG-CBOR, about half the
+     bytes; `migrateFactFormat` goes with the wipe.
+   - `headers` stays global by CID (read with no chain by `header(cid)`,
+     child proofs and `forget`), keyed by digest; `child_indexes`,
+     `child_proofs` and `proof_entries` stay as they are.
+8. *SQLite stays.* The rows above append, so a B-tree costs about what a
+   flat file would, except that body bytes are written twice (log, then
+   checkpoint). Flat segment files are the named next step if body bytes
+   become most of what is written; they bring a file format, torn-tail
+   recovery and segment pruning, so they wait for that measurement.
+
+**Not adopted, and why.**
+- *Bodies in `state.db`, in the facts' transaction.* It would remove the
+  orphan body and one commit a step. But bodies are written off the loop,
+  by each chain's jobs, and `state.db` has one writer; putting them in the
+  loop's commit lengthens it by the body's bytes, and the cause §4.9b
+  removed (random keys shared across chains, here `entries`) would return.
+- *A block's Volume without its root node, rebuilt from `headers`.* The
+  body repeats the block's node, about 790 B a block, nearly all of the
+  bench's body bytes. But the header record is written with the facts,
+  after the body, and a mined or carried block has none yet: the body
+  cannot depend on it. Measured after stage 2; worth it only if body bytes
+  then dominate.
+- *Reads through a block-scoped source, no entry index.* It would make
+  every caller name its block; several have no block (the API's reads, a
+  mempool transaction) and a miss in a local-only read fails silently.
+- An LSM engine, in-memory buffering (reverted in #156), history expiry,
+  statelessness, snap sync: as before, the cure is to stop writing at
+  random keys, and the rest are protocol or bootstrap questions.
+
+**Expected cost** (estimated, to be measured). Random-key inserts a block:
+body about 12 → about 3 (one per entry); facts about 7 → about 5
+(`accepted_blocks`, the work row, `headers`, `child_indexes`, a child
+proof where there is one); the bundle cache's 1 → 0. Files a step
+commits: three → two. Fact bytes about halve. That is a cut, not an
+order of magnitude: the floor is set by commits per block, which stage 0
+measures, and if most commits hold one block, batching commits (one per
+step, as now) is where the rest lies, not the schema.
+
+**Risks.**
+- *Two copies of a transaction two blocks carry.* Bounded by the blocks
+  kept; on `blockBodies: none` one block.
+- *Large blocks.* A row of several MiB overflows into a page chain; a
+  bundle reads it whole. Measured with a large-block bench (stage 3).
+- *Fact dedup moved.* The restatement and conflict rules
+  (`RestatedBlockFactTests`) hold unchanged; restore reads the same log in
+  the same order through the same reducer.
+
+**Plan.** Each stage is one change and one wipe, measured on the
+four-chain bench (writes by table, CPU, wall), its tests stating what an
+operator or peer observes.
+
+0. *Measure*: commits per block, pages per commit by B-tree and file, the
+   checkpoint's share. Set the target from it.
+1. *Facts*: the id index goes, dedup through `accepted_blocks` and the
+   work row, DAG-CBOR payloads. Gate: facts' writes at least halved;
+   restore and the two-version run unchanged.
+2. *Bodies*: the per-chain table and entry index, the bundle cache and
+   per-chain broker go, retention by row. Gate: a peer on the previous
+   release syncs from this node and this node from it; restart and reorg
+   tests re-execute from the store; body writes within the target.
+3. *What follows*: a large-state and large-block bench; flat segment
+   files or the block node from `headers` only if body bytes then
+   dominate; the identifier work for CPU.
+
 ### 4.10 Workers and scheduling
 
 **What.** `max(1, processors − 1)` workers; three queues served strictly in
@@ -2123,6 +2299,11 @@ compatibility or correctness.
   unused; then the cutover with one wipe, the counts deleted in the same
   change; then the docs and what the profile asks of Lattice and
   VolumeBroker.
+- Store chain history written once, in order, one record per block
+  (§4.9d): measure commits and pages first and set the target from them;
+  then facts (the id index goes, DAG-CBOR payloads); then bodies (a
+  node-owned table per chain, one row per Volume, one narrow index by
+  entry; the bundle cache, the per-chain broker and the body scopes go).
 
 *Exit:* a simpler storage model with measured benefits and a written recovery
 contract.
