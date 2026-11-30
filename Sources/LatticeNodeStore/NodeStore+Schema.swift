@@ -16,6 +16,9 @@ package struct NodeMetadataRow: NodeStoreRecord {
 }
 
 extension NodeStore {
+    /// Epoch 55: `accepted_blocks` rows are appended in the order blocks are
+    /// weighed, found by a unique index on (chain, block), so a block's
+    /// later facts update a recent page (node design §4.9d).
     /// Epoch 54: each hosted chain's block bodies are in a block store of
     /// its own, `blocks/<chain>.db` (`BlockStore`), rows appended with one
     /// index by CID; the node's own content is in `volumes/node.db`; the
@@ -46,7 +49,7 @@ extension NodeStore {
     /// Epoch 46: weighed header material and credited child proofs live in
     /// this store, written with their facts. Older stores must be wiped; Nexus
     /// deterministically recreates the configured exact genesis.
-    package static let currentSchemaEpoch: Int64 = 54
+    package static let currentSchemaEpoch: Int64 = 55
 
     package static func validateMetadata(
         in database: NodeSQLite,
@@ -129,7 +132,11 @@ extension NodeStore {
         // block fact's place, whether the block was executed or excluded,
         // and the work contributions held (each a 32-byte digest of its
         // id): no second index by id, which cost a random insert a fact
-        // (node design §4.9d).
+        // (node design §4.9d). That row is appended in the order blocks are
+        // weighed, with a rowid, and found by its unique index: a block's
+        // validation and work come a few commits after its weigh and update
+        // a recent page, where a row kept at its block's random key cost a
+        // page each (72 MiB of 281 on the four-chain bench).
         try database.execute("""
             CREATE TABLE IF NOT EXISTS admission_facts (
                 chain_path TEXT NOT NULL,
@@ -149,8 +156,8 @@ extension NodeStore {
                 validated INTEGER NOT NULL DEFAULT \(BlockStatus.executed.rawValue),
                 excluded INTEGER NOT NULL DEFAULT 0,
                 works BLOB NOT NULL DEFAULT x'',
-                PRIMARY KEY (chain_path, block_cid)
-            ) WITHOUT ROWID
+                UNIQUE (chain_path, block_cid)
+            )
             """)
         try database.execute("""
             CREATE TABLE IF NOT EXISTS local_mempool_transactions (
