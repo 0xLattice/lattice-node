@@ -25,6 +25,8 @@
 #   TALLY=1      count the reads of each CID by the node's work (repeated decodes)
 #   PROFILE=1    a CPU profile of the follower (macOS: sample) into sample.txt
 #   TRACE=0      no sync trace
+#   BUILD_FLAGS=<flags>  more flags for the release build (e.g.
+#                "-Xswiftc -cross-module-optimization"); part of the build's key
 #   STALL=<s>    fail when the recording or a follower writes nothing for s
 #                seconds (default 600), instead of waiting forever
 # Each run also records the loopback interface's bytes before and after the
@@ -36,7 +38,7 @@ mkdir -p "$1"; W=$(cd "$1" && pwd); N=$2; REPEATS=${3:-1}; REF=${4:-HEAD}
 [ "$N" -ge 1 ] || { echo "workers must be at least 1"; exit 1; }
 # Tests and smokes must never start a node on the built-in public peers.
 export LATTICE_FORBID_DEFAULT_PEERS=1
-WANT=$(git -C "$REPO" rev-parse "$REF")
+WANT="$(git -C "$REPO" rev-parse "$REF")${BUILD_FLAGS:+ $BUILD_FLAGS}"
 
 if [ "$(cat "$W/ref" 2>/dev/null)" != "$WANT" ]; then
   mkdir -p "$W/src"
@@ -44,7 +46,7 @@ if [ "$(cat "$W/ref" 2>/dev/null)" != "$WANT" ]; then
   git -C "$REPO" archive "$REF" | tar -x -C "$W/src"
   # Tests that use Ivy's debug-only dial hook do not compile in release.
   grep -rl 'setDialEndpointRewriteForTesting' "$W/src/Tests" | xargs rm -f
-  (cd "$W/src" && swift build -c release --build-tests -Xswiftc -enable-testing)
+  (cd "$W/src" && swift build -c release --build-tests -Xswiftc -enable-testing $BUILD_FLAGS)
   echo "$WANT" > "$W/ref"
 fi
 
