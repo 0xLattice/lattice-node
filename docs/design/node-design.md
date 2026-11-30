@@ -2043,7 +2043,10 @@ dependency's manifest. The same effect, by declaration: TrieDictionary
 0.0.10 and ArrayTrie 1.0.2 make their bodies `@inlinable` (internal types
 and stored properties `@usableFromInline`), no API change. CPU 12.14–12.22
 → 10.99–11.10 s (−9%), wall 4.78 → 4.74–4.77 s, generic metadata 15.7% →
-3.8% of busy samples. cashew, the rest, would gain about 1% more.
+3.8% of busy samples. Pinned Linux (CI, one CPU, Swift 6.1, three runs
+each): CPU 16.27–16.29 → 15.71–15.97 s (−2 to −3.5%), the runs apart but a
+third of macOS's gain: that runtime's generic instantiation cost less to
+begin with. cashew, the rest, would gain about 1% more on macOS.
 
 ### 4.10 Workers and scheduling
 
