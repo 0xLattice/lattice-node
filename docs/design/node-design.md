@@ -2048,6 +2048,25 @@ each): CPU 16.27–16.29 → 15.71–15.97 s (−2 to −3.5%), the runs apart b
 third of macOS's gain: that runtime's generic instantiation cost less to
 begin with. cashew, the rest, would gain about 1% more on macOS.
 
+**Chains four times as long (measured on macOS, four chains, 12,000
+blocks a chain, 36,350 blocks).** The bench's chains are young (3,000
+blocks), and two costs grew with a chain's length, not its count. (1) CPU
+per block doubled, 1.22 → 2.35 ms, the leaves' sync 680 → 248 blocks a
+second: 47% of busy CPU was the read cache making room. Once full, which
+a short run never is, each body put sorted every body held (thousands of
+bodies of connected blocks) to evict one or two. Now the bodies of blocks
+in no window, the ones that go first, are a list by last read, its oldest
+the first to go; only when every body held is in a window are they
+looked through. CPU 84–85 → 45.2–45.6 s (1.25 ms a block, the short
+run's), wall 52–57 → 19.7–22.2 s, the leaves 248 → 725 blocks a second.
+(2) Bytes written a block rose 22.5 → 32.6 KB, past the 30 KB target: the
+indexes keyed by CID (`headers`', `child_proofs`', `accepted_blocks`',
+`proof_entries`', each block store's `content_by_cid`) take an insert at a
+random key each, which shares a page with fewer others as the index
+grows, towards a page each. They are 17 of the 32.6 KB; the rows,
+appended, stay flat. That is the next lever for bytes written, and the
+bench to judge it is the long one.
+
 ### 4.10 Workers and scheduling
 
 **What.** `max(1, processors − 1)` workers; three queues served strictly in
