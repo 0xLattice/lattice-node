@@ -60,6 +60,7 @@
   - [4.9c Decision: current state by position, recent state by hash (Phase 4)](#49c-decision-current-state-by-position-recent-state-by-hash-phase-4)
   - [4.9d Redesign: chain history written once, in order, one record per block](#49d-redesign-chain-history-written-once-in-order-one-record-per-block)
   - [4.9e Decision: history in segment files (Phase 4)](#49e-decision-history-in-segment-files-phase-4)
+  - [4.9f Decision: memory follows the operator's finality](#49f-decision-memory-follows-the-operators-finality)
   - [4.10 Workers and scheduling](#410-workers-and-scheduling)
   - [4.11 Mempool and the operator's promises](#411-mempool-and-the-operators-promises)
   - [4.12 Representation: identifiers and wire format](#412-representation-identifiers-and-wire-format)
@@ -2121,6 +2122,70 @@ large-block bench exists and shows bodies, not indexes, dominating, or when
 pruning by file is wanted for its own sake; bodies alone are the first
 candidate then (26 MiB of 110, no atomic-step cost: a block store is
 already its own file).
+
+### 4.9f Decision: memory follows the operator's finality
+
+**Why.** Production hosts hold millions of blocks. Each hosted chain's
+`ChainTree` keeps every block it ever weighed, and boot rebuilds it by
+replaying every fact: about 700 bytes of heap a fact, so a host with 5.1
+million facts over 12 chains outgrew 4 GB, and boot took minutes. A
+booted node on the long bench (four chains, 109,000 facts) holds 60 MB of
+heap: the weigh log's CID strings about 520 bytes a block, Lattice's tree
+about 770 (block entries 262, the work index 175, interned ids 121,
+grinds 87, the rest committers and states).
+
+**What already holds.** Lattice has no protocol finality, and keeps none:
+a strictly heavier subtree may reorganize at any depth (spec §9.4). Each
+operator already chooses its own per chain (`finalityWindows`,
+[configuration](../configuration.md#node-local-finality)): headers and
+work more than the window below the best tip are declined. A block past
+the window can never be extended or weighed again, yet stays in memory
+for the node's life.
+
+**Decision.** Memory and boot follow that choice; validity does not
+change, nor does what a node with no window keeps.
+
+- **Settled block.** On a chain with a window, S is the best chain's block
+  `window` below the best tip. It only rises: a block once settled stays
+  settled, where the window used to move down with a best tip that moved
+  down. That makes the operator's finality stricter, never looser, and
+  bounds memory without reading history back.
+- **The tree starts at S.** A tree is restored from S's summary and the
+  facts above S, as boot restores it from genesis today: one path for
+  boot and for compaction. The summary is what blocks above S read of
+  what lies below (inventory of Lattice's reads): the difficulty anchor
+  (the height-1 block's timestamp and target, by value), the root spec,
+  the work below S, S as executed from genesis, and for each directory
+  the tree serves, S's nearest carrier with its run work, grind work,
+  committed child and previous state. A header whose parent is below S
+  or on a branch from below S is declined, a distinct answer from
+  "evidence unavailable", which is held and retried.
+- **Compaction.** The tree is rebuilt from the then-settled S once it
+  holds twice the window, so a chain holds between one and two windows,
+  and rebuilds cost O(window) each window: amortized, a constant per
+  block. Handles renumber at a rebuild; whatever the node keys by handle
+  (the weigh log) is derived again with it.
+- **Below S, from disk.** Headers are served from `headers` (as now); a
+  sync peer asking for weigh-log positions below the tree's first reads
+  them from the facts; a child citing a parent state produced below S is
+  answered by the store (was it produced on S's best-chain ancestry).
+- **Chains with no window** keep everything, as now: the operator's
+  choice. Miners, nodes others depend on, and explorers keep that default.
+
+**What it costs.** Lattice gains an opt-in API (a tree from a settled
+block; the summary; the "below settled" refusal), and its architecture
+note, which says Lattice prunes nothing, says the node may start a tree
+at a block its operator settled. Lattice's own validity rules and every
+consensus byte are unchanged. A node whose best tip falls back below S
+does not revive forks from beneath it: the cost of finality, stated in
+the configuration guide.
+
+**Phases.** (1) The weigh log keeps tree handles, not CID strings
+(Lattice `blockHash(ofHandle:)`, `grind(ofHandle:)`): heap 60 → 49 MB on
+the long bench. (2) Lattice: a tree from a settled block, its summary,
+the refusal. (3) The node: S per chain, boot from S, compaction, history
+below S from disk. Judged on a bench of a long chain with a window:
+heap and boot time flat in the chain's length.
 
 ### 4.10 Workers and scheduling
 
