@@ -245,7 +245,7 @@ final class ChainCoreSyncTests: XCTestCase {
         let side = try await world.branch(from: chain[1], count: 2)
         let graph = Array(chain[0..<6]) + side
         var core = weighed(graph)
-        let log = core.sync.log.entries
+        let log = core.sync.log.entries(in: core.tree)
         XCTAssertEqual(Set(log), Set(graph.map { .header($0.cid) }))
         for block in graph where block.parent != world.genesis.cid {
             XCTAssertLessThan(log.firstIndex(of: .header(block.parent!))!, log.firstIndex(of: .header(block.cid))!,
@@ -270,7 +270,7 @@ final class ChainCoreSyncTests: XCTestCase {
 
     func testATailRequestIsAnsweredWithTheLastEntryAndSubscribes() async throws {
         var core = weighed(Array(chain[0..<6]))
-        let log = core.sync.log.entries
+        let log = core.sync.log.entries(in: core.tree)
         _ = core.step(.peerReady(other), now: Self.now)
         let effects = core.step(.received(other, .getStream(requestID: 9, logID: nil, after: .max, own: "")), now: Self.now)
         guard case .send(other, .stream(let tail)) = effects.first else { return XCTFail("\(effects)") }
@@ -302,12 +302,12 @@ final class ChainCoreSyncTests: XCTestCase {
     /// not the log, and no fetch.
     func testHeadersAlreadyLoggedRedeliveredByAPeerAppendNothing() throws {
         var core = weighed(Array(chain[0..<4]))
-        let before = core.sync.log.entries
+        let before = core.sync.log.entries(in: core.tree)
         ready(&core, other)
         let effects = relay(&core, chain[0..<4].map { entry($0) }, from: other)
         XCTAssertEqual(core.sync.cursors[other.key]?.position, 4, "the peer's stream was read")
         XCTAssertTrue(dataRequests(effects).isEmpty, "held objects are not fetched again")
-        XCTAssertEqual(core.sync.log.entries, before)
+        XCTAssertEqual(core.sync.log.entries(in: core.tree), before)
     }
 
     func testStreamingFromAnotherCoreReplicatesItsWholeGraph() async throws {
@@ -316,7 +316,7 @@ final class ChainCoreSyncTests: XCTestCase {
         var client = core(pageSize: 5)
         try link(&server, &client, extra: side, session: 9)
         XCTAssertEqual(TreeDigest(client.tree), TreeDigest(server.tree))
-        XCTAssertEqual(Set(client.sync.log.entries), Set(server.sync.log.entries))
+        XCTAssertEqual(Set(client.sync.log.entries(in: client.tree)), Set(server.sync.log.entries(in: server.tree)))
     }
 
     // MARK: - Blame: proof-of-work only
@@ -1089,7 +1089,7 @@ final class ChainCoreSyncTests: XCTestCase {
         XCTAssertEqual(server.tree.canonicalTip, chain.last?.cid)
         // Weigh order is a topological order: past chain[20]'s position the
         // log holds nothing of chain[...19].
-        let position = try XCTUnwrap(server.sync.log.entries.firstIndex(of: .header(chain[20].cid)))
+        let position = try XCTUnwrap(server.sync.log.entries(in: server.tree).firstIndex(of: .header(chain[20].cid)))
         var client = ChainCore(tree: world.bootstrap.tree.detached(), config: config, cursors: ["server": StreamCursor(logID: "S", position: UInt64(position))])
         ready(&client, peer)
         relay(&client, (Array(chain[0...9]) + side).map { entry($0) }, from: peer)

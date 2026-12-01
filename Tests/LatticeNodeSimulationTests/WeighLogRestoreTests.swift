@@ -70,20 +70,21 @@ final class WeighLogRestoreTests: XCTestCase {
         )
         XCTAssertEqual(Set(restored.levels.keys), Set(host.levels.keys))
         for (path, level) in host.levels {
-            let live = level.sync.log.entries
-            let rebuilt = try XCTUnwrap(restored.levels[path]).sync.log.entries
+            let live = level.sync.log.entries(in: level.tree)
+            let rebuiltLevel = try XCTUnwrap(restored.levels[path])
+            let rebuilt = rebuiltLevel.sync.log.entries(in: rebuiltLevel.tree)
             XCTAssertEqual(rebuilt, live, "\(path): same entries, same order")
             XCTAssertEqual(Set(live).count, live.count, "\(path): no entry twice")
         }
         // Fixture guards: what makes the comparison bite.
         let child = try XCTUnwrap(host.levels[LevelWorld.alpha])
-        XCTAssertTrue(child.sync.log.entries.contains { $0.kind == .proof }, "the child level logged proofs")
+        XCTAssertTrue(child.sync.log.entries(in: child.tree).contains { $0.kind == .proof }, "the child level logged proofs")
         let restated = (facts[LevelWorld.alpha] ?? []).filter { batch in
             batch.facts.contains { if case .validation = $0 { true } else { false } }
         }
         XCTAssertFalse(restated.isEmpty, "executions re-stated logged objects")
         let forked = host.levels.values.contains { level in
-            level.sync.log.entries.contains { level.tree.children(of: $0.block).count > 1 }
+            level.sync.log.entries(in: level.tree).contains { level.tree.children(of: $0.block).count > 1 }
         }
         XCTAssertTrue(forked, "the graph forks")
     }
@@ -94,11 +95,11 @@ final class WeighLogRestoreTests: XCTestCase {
         let world: LevelWorld
         var host: NodeCore
         (world, host, _, _) = try await mined()
-        let before = host.levels.mapValues(\.sync.log.entries)
+        let before = host.levels.mapValues { $0.sync.log.entries(in: $0.tree) }
         for grind in world.grinds {
             try await run(&host, .mined(grind.mined), world)
         }
-        XCTAssertEqual(host.levels.mapValues(\.sync.log.entries), before)
+        XCTAssertEqual(host.levels.mapValues { $0.sync.log.entries(in: $0.tree) }, before)
     }
 
     /// An entry the tree has no handle for (a durable fact a restore
@@ -107,7 +108,7 @@ final class WeighLogRestoreTests: XCTestCase {
         let tree = ChainTree.empty(context: try ChainRuntimeContext(path: LevelWorld.nexus + ["Child"]))
         let header = LogEntry.header("a"), proof = LogEntry.proof("g", of: "a")
         let log = WeighLog(id: "log", entries: [header, proof, header, proof], in: tree)
-        XCTAssertEqual(log.entries, [header, proof])
+        XCTAssertEqual(log.entries(in: tree), [header, proof])
         XCTAssertTrue(log.contains(proof, in: tree))
     }
 }

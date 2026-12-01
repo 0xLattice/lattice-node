@@ -205,7 +205,7 @@ public struct Simulator {
             config: node.core.config,
             logID: name
         )
-        guard restored.sync.log.entries == node.core.sync.log.entries else {
+        guard restored.sync.log.entries(in: restored.tree) == node.core.sync.log.entries(in: node.core.tree) else {
             throw Invariants.fail(name, "replaying the store gives a different weigh log")
         }
         guard TreeDigest(restored.tree) == digest else {

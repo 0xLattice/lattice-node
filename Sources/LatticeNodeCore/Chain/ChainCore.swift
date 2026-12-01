@@ -463,7 +463,7 @@ public struct ChainCore: Sendable {
         let start = sync.log.count
         for entry in Self.logEntries(of: turn.facts.flatMap(\.facts), isRoot: isRoot) { sync.log.append(entry, in: tree) }
         // At most a page is pushed; `hasMore` has the peer pull the rest.
-        let appended = sync.log.page(after: start, limit: config.maxHeadersPerPage, bytes: config.maxPageBytes)
+        let appended = sync.log.page(after: start, limit: config.maxHeadersPerPage, bytes: config.maxPageBytes, in: tree)
         if !turn.facts.isEmpty || !turn.indexed.isEmpty || !turn.cursors.isEmpty {
             effects.append(.persist(ChainBatch(
                 headers: turn.headers, states: turn.states, facts: turn.facts,
@@ -475,7 +475,7 @@ public struct ChainCore: Sendable {
         // The step that latches pushes at least the log's last entry: a
         // subscriber from before the latch pulls the gap from its position.
         let tail = appended.entries.isEmpty && !wasWeighed && headersSynced && sync.log.count > 0
-            ? sync.log.page(after: sync.log.count - 1, limit: 1) : appended
+            ? sync.log.page(after: sync.log.count - 1, limit: 1, in: tree) : appended
         let current = snapshot(actOn: actOn)
         // A best tip that moved down moved the finality window with it: what
         // was declined just past the old window may be inside the new one.
@@ -593,7 +593,7 @@ public struct ChainCore: Sendable {
             let from = after == .max
                 ? max(sync.log.count, 1) - 1
                 : logID == sync.log.id && after <= sync.log.count ? after : 0
-            let page = sync.log.page(after: from, limit: config.maxHeadersPerPage, bytes: config.maxPageBytes)
+            let page = sync.log.page(after: from, limit: config.maxHeadersPerPage, bytes: config.maxPageBytes, in: tree)
             sync.peers[peer]?.subscribed = !page.hasMore
             turn.effects.append(.send(peer, .stream(StreamPage(
                 requestID: id, logID: sync.log.id, entries: page.entries, hasMore: page.hasMore
