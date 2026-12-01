@@ -241,8 +241,9 @@ final class NodeStoreBootTests: XCTestCase {
         let alpha: ChainPath = ["Nexus", "Alpha"]
         let (child, goodRoot, badRoot) = (try cid("child"), NexusGenesis.expectedBlockHash, try cid("bad root"))
         for (root, entries) in [(goodRoot, ""), (badRoot, badEntries)] {
+            _ = try database.execute("INSERT OR IGNORE INTO blocks (cid) VALUES (?1)", params: [.text(child)])
             _ = try database.execute(
-                "INSERT INTO child_proofs (chain, child, root, entries) VALUES (?1, ?2, ?3, ?4)",
+                "INSERT INTO child_proofs (chain, child_id, root, entries) VALUES (?1, (SELECT id FROM blocks WHERE cid = ?2), ?3, ?4)",
                 params: [.text("Nexus/Alpha"), .text(child), .text(root), .text(entries)]
             )
         }

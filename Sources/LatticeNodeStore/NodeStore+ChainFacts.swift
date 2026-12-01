@@ -146,7 +146,7 @@ extension NodeStore {
         }
         let held = try database.row(
             AcceptedBlockRow.self,
-            "SELECT admission_seq, fact_ord, validated, excluded, works FROM accepted_blocks WHERE chain_path = ?1 AND block_cid = ?2",
+            "SELECT admission_seq, fact_ord, validated, excluded, works FROM accepted_blocks WHERE chain_path = ?1 AND block_id = (SELECT id FROM blocks WHERE cid = ?2)",
             params: [.text(path), .text(block)]
         )
         let update: (sql: String, value: NodeSQLiteValue)
@@ -164,9 +164,9 @@ extension NodeStore {
             }
             try append(payload, at: path, seq: seq, ord: ord, in: database)
             try database.execute(
-                "INSERT INTO accepted_blocks (chain_path, block_cid, parent_cid, admission_seq, fact_ord, validated) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO accepted_blocks (chain_path, block_id, parent_cid, admission_seq, fact_ord, validated) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params: [
-                    .text(path), .text(block), blockFact.parentBlockHash.map(NodeSQLiteValue.text) ?? .null,
+                    .text(path), .int(try blockID(block, in: database)), blockFact.parentBlockHash.map(NodeSQLiteValue.text) ?? .null,
                     .int(seq), .int(ord), BlockStatus.header.sqlValue,
                 ]
             )
@@ -190,7 +190,7 @@ extension NodeStore {
         }
         try append(payload, at: path, seq: seq, ord: ord, in: database)
         try database.execute(
-            "UPDATE accepted_blocks SET \(update.sql) = ?1 WHERE chain_path = ?2 AND block_cid = ?3",
+            "UPDATE accepted_blocks SET \(update.sql) = ?1 WHERE chain_path = ?2 AND block_id = (SELECT id FROM blocks WHERE cid = ?3)",
             params: [update.value, .text(path), .text(block)]
         )
         return true
@@ -210,7 +210,7 @@ extension NodeStore {
             """
             SELECT f.payload FROM accepted_blocks a JOIN admission_facts f
               ON f.chain_path = a.chain_path AND f.seq = a.admission_seq AND f.ord = a.fact_ord
-            WHERE a.chain_path = ?1 AND a.block_cid = ?2
+            WHERE a.chain_path = ?1 AND a.block_id = (SELECT id FROM blocks WHERE cid = ?2)
             """,
             params: [.text(chainPath.joined(separator: "/")), .text(blockCID)]
         ), case .block(let fact) = try Self.decode(ChainFact.self, from: try row.payload) else { return nil }
@@ -285,17 +285,18 @@ extension NodeStore {
     /// whose header records `forget` drops.
     package func ownBlocks(_ path: ChainPath) throws -> [String] {
         let (own, params) = try ownBlocksQuery(path)
-        return try database.rows(from: "accepted_blocks", own, params: params).map { try $0.text("block_cid") }
+        return try database.rows(from: "accepted_blocks", own, params: params).map { try $0.text("cid") }
     }
 
     private func ownBlocksQuery(_ path: ChainPath) throws -> (String, [NodeSQLiteValue]) {
         let chain = path.joined(separator: "/")
         let others = try chainPaths().map { $0.joined(separator: "/") }.filter { $0 != chain }.sorted()
         let own = """
-            SELECT block_cid FROM accepted_blocks a WHERE a.chain_path = ?1 AND NOT EXISTS (
+            SELECT b.id AS id, b.cid AS cid FROM accepted_blocks a JOIN blocks b ON b.id = a.block_id
+            WHERE a.chain_path = ?1 AND NOT EXISTS (
                 SELECT 1 FROM accepted_blocks o
                 WHERE o.chain_path IN (\(others.indices.map { "?\($0 + 2)" }.joined(separator: ", ")))
-                  AND o.block_cid = a.block_cid
+                  AND o.block_id = a.block_id
             )
             """
         return (own, [.text(chain)] + others.map { .text($0) })
@@ -313,7 +314,8 @@ extension NodeStore {
         let chain = path.joined(separator: "/")
         let (own, params) = try ownBlocksQuery(path)
         return try database.transaction {
-            let blocks = try database.execute("DELETE FROM headers WHERE cid IN (\(own))", params: params)
+            let blocks = try database.execute("DELETE FROM headers WHERE id IN (SELECT id FROM (\(own)))", params: params)
+            try database.execute("DELETE FROM blocks WHERE id IN (SELECT id FROM (\(own)))", params: params)
             var named: Set<String> = []
             for row in try database.rows(
                 from: "child_proofs", "SELECT entries FROM child_proofs WHERE chain = ?1", params: [.text(chain)]

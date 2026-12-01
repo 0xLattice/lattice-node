@@ -78,17 +78,17 @@ final class SafetyNetCorruptStoreTests: XCTestCase {
         Damage(
             table: "accepted_blocks", column: "parent_cid",
             description: "empty parent CID on a non-genesis block",
-            sql: ["UPDATE accepted_blocks SET parent_cid = '' WHERE block_cid = (SELECT MIN(block_cid) FROM accepted_blocks WHERE parent_cid IS NOT NULL)"]
+            sql: ["UPDATE accepted_blocks SET parent_cid = '' WHERE block_id = (SELECT MIN(block_id) FROM accepted_blocks WHERE parent_cid IS NOT NULL)"]
         ),
         Damage(
             table: "accepted_blocks", column: "admission_seq",
             description: "zero admission sequence",
-            sql: ["UPDATE accepted_blocks SET admission_seq = 0 WHERE block_cid = (SELECT MIN(block_cid) FROM accepted_blocks)"]
+            sql: ["UPDATE accepted_blocks SET admission_seq = 0 WHERE block_id = (SELECT MIN(block_id) FROM accepted_blocks)"]
         ),
         Damage(
             table: "accepted_blocks", column: "validated",
             description: "tier 7 (neither weighed, eager nor walk-validated)",
-            sql: ["UPDATE accepted_blocks SET validated = 7 WHERE block_cid = (SELECT MIN(block_cid) FROM accepted_blocks WHERE parent_cid IS NOT NULL)"]
+            sql: ["UPDATE accepted_blocks SET validated = 7 WHERE block_id = (SELECT MIN(block_id) FROM accepted_blocks WHERE parent_cid IS NOT NULL)"]
         ),
     ]
 

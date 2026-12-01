@@ -48,8 +48,8 @@ extension NodeStore {
     package static func writeEvidence(_ evidence: PreparedEvidence, at path: String, in database: NodeSQLite) throws {
         for row in evidence.headers {
             try database.execute(
-                "INSERT OR IGNORE INTO headers (cid, block, children_cid) VALUES (?1, ?2, ?3)",
-                params: [.text(row.cid), .blob(row.block), .text(row.childrenCID)]
+                "INSERT OR IGNORE INTO headers (id, block, children_cid) VALUES (?1, ?2, ?3)",
+                params: [.int(try blockID(row.cid, in: database)), .blob(row.block), .text(row.childrenCID)]
             )
             try database.execute(
                 "INSERT OR IGNORE INTO child_indexes (cid, bytes) VALUES (?1, ?2)",
@@ -58,7 +58,7 @@ extension NodeStore {
         }
         for row in evidence.proofs {
             for entry in row.entries where try database.query(
-                "SELECT 1 FROM headers WHERE cid = ?1 AND block = ?2 UNION ALL SELECT 1 FROM child_indexes WHERE cid = ?1 AND bytes = ?2 LIMIT 1",
+                "SELECT 1 FROM headers WHERE id = (SELECT id FROM blocks WHERE cid = ?1) AND block = ?2 UNION ALL SELECT 1 FROM child_indexes WHERE cid = ?1 AND bytes = ?2 LIMIT 1",
                 params: [.text(entry.cid), .blob(entry.data)]
             ).isEmpty {
                 try database.execute(
@@ -70,11 +70,11 @@ extension NodeStore {
                 // A verified proof is fixed by its block, root and path, so
                 // a good copy only ever replaces a bad row's entries.
                 """
-                INSERT INTO child_proofs (chain, child, root, entries) VALUES (?1, ?2, ?3, ?4)
-                ON CONFLICT (chain, child, root) DO UPDATE SET entries = excluded.entries
+                INSERT INTO child_proofs (chain, child_id, root, entries) VALUES (?1, ?2, ?3, ?4)
+                ON CONFLICT (chain, child_id, root) DO UPDATE SET entries = excluded.entries
                 """,
                 params: [
-                    .text(path), .text(row.child), .text(row.root),
+                    .text(path), .int(try blockID(row.child, in: database)), .text(row.root),
                     .text(row.entries.map(\.cid).joined(separator: " ")),
                 ]
             )
@@ -99,7 +99,7 @@ extension NodeStore {
             let marks = (2...(chunk.count + 1)).map { "?\($0)" }.joined(separator: ", ")
             for row in try reads.rows(
                 from: "child_proofs",
-                "SELECT child, root, entries FROM child_proofs WHERE chain = ?1 AND child IN (\(marks)) ORDER BY child, root",
+                "SELECT b.cid AS child, p.root AS root, p.entries AS entries FROM blocks b JOIN child_proofs p ON p.chain = ?1 AND p.child_id = b.id WHERE b.cid IN (\(marks)) ORDER BY child, root",
                 params: [.text(path.joined(separator: "/"))] + chunk.map { .text($0) }
             ) {
                 if let saved = try savedProof(row, at: path) {
@@ -129,7 +129,7 @@ extension NodeStore {
         for cid in cids {
             guard let bytes = try reads.row(
                 from: "proof_entries",
-                "SELECT bytes FROM proof_entries WHERE cid = ?1 UNION ALL SELECT block FROM headers WHERE cid = ?1 UNION ALL SELECT bytes FROM child_indexes WHERE cid = ?1 LIMIT 1",
+                "SELECT bytes FROM proof_entries WHERE cid = ?1 UNION ALL SELECT block FROM headers WHERE id = (SELECT id FROM blocks WHERE cid = ?1) UNION ALL SELECT bytes FROM child_indexes WHERE cid = ?1 LIMIT 1",
                 params: [.text(cid)]
             )?.blob("bytes") else { return nil }
             entries.append((cid, bytes))
@@ -145,11 +145,11 @@ extension NodeStore {
             let key: [NodeSQLiteValue] = [.text(chain), .text(child), .text(root)]
             guard let row = try? database.row(
                 from: "child_proofs",
-                "SELECT child, root, entries FROM child_proofs WHERE chain = ?1 AND child = ?2 AND root = ?3",
+                "SELECT ?2 AS child, root, entries FROM child_proofs WHERE chain = ?1 AND child_id = (SELECT id FROM blocks WHERE cid = ?2) AND root = ?3",
                 params: key
             ), let unread = try? savedProof(row, at: path) == nil, unread else { continue }
             _ = try? database.execute(
-                "DELETE FROM child_proofs WHERE chain = ?1 AND child = ?2 AND root = ?3", params: key
+                "DELETE FROM child_proofs WHERE chain = ?1 AND child_id = (SELECT id FROM blocks WHERE cid = ?2) AND root = ?3", params: key
             )
         }
     }
@@ -157,7 +157,7 @@ extension NodeStore {
     package nonisolated func header(_ cid: String) -> (block: Block, children: FlatDictionary<BlockHeader>)? {
         guard let row = try? reads.row(
             HeaderEvidenceRow.self,
-            "SELECT h.block AS block, c.bytes AS children FROM headers h JOIN child_indexes c ON c.cid = h.children_cid WHERE h.cid = ?1",
+            "SELECT h.block AS block, c.bytes AS children FROM headers h JOIN child_indexes c ON c.cid = h.children_cid WHERE h.id = (SELECT id FROM blocks WHERE cid = ?1)",
             params: [.text(cid)]
         ),
               let block = (try? row.block).flatMap(Block.init(data:)),
@@ -169,7 +169,7 @@ extension NodeStore {
     /// A weighed block's own node, as it was weighed.
     package nonisolated func headerBlockBytes(_ cid: String) -> Data? {
         try? reads.row(
-            HeaderBlockRow.self, "SELECT block FROM headers WHERE cid = ?1", params: [.text(cid)]
+            HeaderBlockRow.self, "SELECT block FROM headers WHERE id = (SELECT id FROM blocks WHERE cid = ?1)", params: [.text(cid)]
         )?.block
     }
 
