@@ -396,27 +396,23 @@ final class AbsentContentTests: XCTestCase {
         let furthestNotKept = await ordered.fetch(["a", "b", "c"])
         XCTAssertEqual(Set(furthestNotKept.keys), ["a", "b"], "the furthest ahead is not kept over nearer ones")
         await ordered.order(bodies: ["b": 0, "c": 1], leaving: ["a"])
+        let leftGone = await ordered.fetch(["a", "b"])
+        XCTAssertEqual(Set(leftGone.keys), ["b"], "a block that left every window has its body go at once")
         await ordered.put([volume("c", 7)], block: "c")
-        let connectedFirst = await ordered.fetch(["a", "b", "c"])
-        XCTAssertEqual(Set(connectedFirst.keys), ["b", "c"], "a block in no window goes first")
         await ordered.order(bodies: ["d": 0, "b": 1, "c": 2], leaving: [])
         await ordered.put([volume("d", 7)], block: "d")
         let nextKept = await ordered.fetch(["b", "c", "d"])
         XCTAssertEqual(Set(nextKept.keys), ["b", "d"], "the next to connect evicts the furthest ahead")
 
-        // Bodies whose blocks left their windows go least recently read
-        // first, whatever order they left in.
+        // Bodies put for blocks in no window go least recently read first.
         let byRead = ReadCache(maximumBytes: 2 * charge("a"))
-        await byRead.order(bodies: ["a": 0, "b": 1], leaving: [])
         await byRead.put([volume("a", 7)], block: "a")
         await byRead.put([volume("b", 7)], block: "b")
         _ = await byRead.fetch(["b"])
         _ = await byRead.fetch(["a"])
-        await byRead.order(bodies: [:], leaving: ["a"])
-        await byRead.order(bodies: [:], leaving: ["b"])
         await byRead.put([volume("c", 7)], block: "c")
         let leastRecentFirst = await byRead.fetch(["a", "b", "c"])
-        XCTAssertEqual(Set(leastRecentFirst.keys), ["a", "c"], "b, read before a, goes first though it left last")
+        XCTAssertEqual(Set(leastRecentFirst.keys), ["a", "c"], "b, read before a, goes first")
 
         // A read keeps only the entries it asked for, and none of them is a
         // Volume: a peer chooses what it sends with one.

@@ -27,6 +27,16 @@ package struct AcceptedBlockRow: NodeStoreRecord {
 }
 
 extension NodeStore {
+    /// The id of the block `cid` in `blocks`, given now if it has none:
+    /// ids come in the order blocks do. Inside the caller's transaction.
+    package static func blockID(_ cid: String, in database: NodeSQLite) throws -> Int64 {
+        try database.execute("INSERT INTO blocks (cid) VALUES (?1) ON CONFLICT (cid) DO NOTHING", params: [.text(cid)])
+        guard let id = try database.row(from: "blocks", "SELECT id FROM blocks WHERE cid = ?1", params: [.text(cid)]) else {
+            throw NodeStoreError.corrupt("a block given an id has none")
+        }
+        return try id.int("id")
+    }
+
     /// The store's database in a node's storage directory.
     package static func databasePath(storage: URL) -> URL {
         storage.appendingPathComponent("state.db")
@@ -55,7 +65,7 @@ extension NodeStore {
             throw NodeStoreError.corrupt("invalid accepted block lookup")
         }
         return try !database.query(
-            "SELECT 1 FROM accepted_blocks WHERE chain_path = ?1 AND block_cid = ?2 LIMIT 1",
+            "SELECT 1 FROM accepted_blocks WHERE chain_path = ?1 AND block_id = (SELECT id FROM blocks WHERE cid = ?2) LIMIT 1",
             params: [.text(chainPath.joined(separator: "/")), .text(blockCID)]
         ).isEmpty
     }
@@ -63,7 +73,7 @@ extension NodeStore {
     /// Whether `blockCID` is the genesis block of the chain at `chainPath`.
     package func isGenesis(_ blockCID: String, at chainPath: [String]) throws -> Bool {
         try !database.query(
-            "SELECT 1 FROM accepted_blocks WHERE chain_path = ?1 AND block_cid = ?2 AND parent_cid IS NULL LIMIT 1",
+            "SELECT 1 FROM accepted_blocks WHERE chain_path = ?1 AND block_id = (SELECT id FROM blocks WHERE cid = ?2) AND parent_cid IS NULL LIMIT 1",
             params: [.text(chainPath.joined(separator: "/")), .text(blockCID)]
         ).isEmpty
     }
@@ -75,7 +85,7 @@ extension NodeStore {
             throw NodeStoreError.corrupt("invalid executed block lookup")
         }
         return try !database.query(
-            "SELECT 1 FROM accepted_blocks WHERE chain_path = ?1 AND block_cid = ?2 AND validated != ?3 LIMIT 1",
+            "SELECT 1 FROM accepted_blocks WHERE chain_path = ?1 AND block_id = (SELECT id FROM blocks WHERE cid = ?2) AND validated != ?3 LIMIT 1",
             params: [.text(chainPath.joined(separator: "/")), .text(blockCID), BlockStatus.header.sqlValue]
         ).isEmpty
     }

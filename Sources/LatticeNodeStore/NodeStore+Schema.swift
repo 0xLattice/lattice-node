@@ -16,6 +16,10 @@ package struct NodeMetadataRow: NodeStoreRecord {
 }
 
 extension NodeStore {
+    /// Epoch 56: a block's CID is indexed once, in `blocks`, which gives
+    /// it an id in the order blocks come; `headers`, `accepted_blocks` and
+    /// `child_proofs` are keyed by that id, so their inserts append, where
+    /// each index by CID cost a random page an insert (node design §4.9d).
     /// Epoch 55: `accepted_blocks` rows are appended in the order blocks are
     /// weighed, found by a unique index on (chain, block), so a block's
     /// later facts update a recent page (node design §4.9d).
@@ -49,7 +53,7 @@ extension NodeStore {
     /// Epoch 46: weighed header material and credited child proofs live in
     /// this store, written with their facts. Older stores must be wiped; Nexus
     /// deterministically recreates the configured exact genesis.
-    package static let currentSchemaEpoch: Int64 = 55
+    package static let currentSchemaEpoch: Int64 = 56
 
     package static func validateMetadata(
         in database: NodeSQLite,
@@ -92,6 +96,7 @@ extension NodeStore {
         "local_mempool_transactions",
         "core_meta",
         "stream_cursors",
+        "blocks",
         "headers",
         "child_indexes",
         "child_proofs",
@@ -149,14 +154,14 @@ extension NodeStore {
         try database.execute("""
             CREATE TABLE IF NOT EXISTS accepted_blocks (
                 chain_path TEXT NOT NULL,
-                block_cid TEXT NOT NULL,
+                block_id INTEGER NOT NULL,
                 parent_cid TEXT,
                 admission_seq INTEGER NOT NULL,
                 fact_ord INTEGER NOT NULL,
                 validated INTEGER NOT NULL DEFAULT \(BlockStatus.executed.rawValue),
                 excluded INTEGER NOT NULL DEFAULT 0,
                 works BLOB NOT NULL DEFAULT x'',
-                UNIQUE (chain_path, block_cid)
+                UNIQUE (chain_path, block_id)
             )
             """)
         try database.execute("""
@@ -181,12 +186,22 @@ extension NodeStore {
                 PRIMARY KEY (chain_path, peer_key)
             ) WITHOUT ROWID
             """)
-        // The evidence tables keep their rowid: their rows (a block node is
-        // about 800 bytes) append in rowid order and only the narrow index by
-        // CID takes random keys. Stored by CID with no rowid, each insert
-        // split a page of large rows: headers wrote four times as much.
+        // A block's CID is indexed once, here: the id it is given, in the
+        // order blocks come, keys `headers`, `accepted_blocks` and
+        // `child_proofs`, so their rows and indexes append and only this
+        // index takes a random key, a page an insert once it outgrows a
+        // commit (the convention's one index from hash to number). Never
+        // reused (AUTOINCREMENT): a row `forget` left naming an id finds
+        // nothing, never a later block.
         try database.execute(
-            "CREATE TABLE IF NOT EXISTS headers (cid TEXT PRIMARY KEY, block BLOB NOT NULL, children_cid TEXT NOT NULL)"
+            "CREATE TABLE IF NOT EXISTS blocks (id INTEGER PRIMARY KEY AUTOINCREMENT, cid TEXT NOT NULL UNIQUE)"
+        )
+        // The evidence tables keep their rowid: their rows (a block node is
+        // about 800 bytes) append in rowid order. Stored by CID with no
+        // rowid, each insert split a page of large rows: headers wrote four
+        // times as much.
+        try database.execute(
+            "CREATE TABLE IF NOT EXISTS headers (id INTEGER PRIMARY KEY, block BLOB NOT NULL, children_cid TEXT NOT NULL)"
         )
         try database.execute(
             "CREATE TABLE IF NOT EXISTS child_indexes (cid TEXT PRIMARY KEY, bytes BLOB NOT NULL)"
@@ -196,7 +211,7 @@ extension NodeStore {
         // there, and only the rest (a carrier's node and child index when
         // no level weighed it) is kept in `proof_entries`, once per CID.
         try database.execute(
-            "CREATE TABLE IF NOT EXISTS child_proofs (chain TEXT NOT NULL, child TEXT NOT NULL, root TEXT NOT NULL, entries TEXT NOT NULL, PRIMARY KEY (chain, child, root))"
+            "CREATE TABLE IF NOT EXISTS child_proofs (chain TEXT NOT NULL, child_id INTEGER NOT NULL, root TEXT NOT NULL, entries TEXT NOT NULL, PRIMARY KEY (chain, child_id, root))"
         )
         try database.execute(
             "CREATE TABLE IF NOT EXISTS proof_entries (cid TEXT PRIMARY KEY, bytes BLOB NOT NULL)"

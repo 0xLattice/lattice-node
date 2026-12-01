@@ -24,6 +24,8 @@
 #   PAGES=<s>    bytes written by table and index, attributed every s seconds
 #   TALLY=1      count the reads of each CID by the node's work (repeated decodes)
 #   PROFILE=1    a CPU profile of the follower (macOS: sample) into sample.txt
+#   HEAP=<s>     the follower's heap by type every s seconds (macOS: heap)
+#                into heap-<seconds>.txt: what memory grows with the sync
 #   TRACE=0      no sync trace
 #   BUILD_FLAGS=<flags>  more flags for the release build (e.g.
 #                "-Xswiftc -cross-module-optimization"); part of the build's key
@@ -150,8 +152,8 @@ while [ "$n" -le "$REPEATS" ]; do
     [ "${TALLY:-0}" = 0 ] || export LATTICE_READ_TALLY=1
     bench testFollow
   ) > "$O/out" 2>&1 &
-  FOLLOW=$!; SAMPLE=
-  if [ "${PROFILE:-0}" = 1 ]; then
+  FOLLOW=$!; SAMPLE= HEAPS=
+  if [ "${PROFILE:-0}" = 1 ] || [ -n "$HEAP" ]; then
     # The xctest the follow subshell started, once the follower is set up.
     F=
     for i in $(seq 100); do
@@ -160,13 +162,21 @@ while [ "$n" -le "$REPEATS" ]; do
       sleep 0.1
     done
     if [ -z "$F" ]; then echo "PROFILE=1: no follower process to sample" > "$O/sample.txt"
+    elif [ "${PROFILE:-0}" != 1 ]; then :
     elif [ "$(uname)" = Darwin ]; then sample "$F" 7200 1 -mayDie -file "$O/sample.txt" > /dev/null 2>&1 & SAMPLE=$!
     else echo "PROFILE=1 is macOS only (sample); use perf record -p on Linux" > "$O/sample.txt"; fi
+    if [ -n "$HEAP" ] && [ -n "$F" ] && [ "$(uname)" = Darwin ]; then
+      ( t=0; while kill -0 "$F" 2>/dev/null; do
+          sleep "$HEAP"; t=$((t + HEAP))
+          heap -sortBySize "$F" > "$O/heap-$t.txt" 2>/dev/null || break
+        done ) & HEAPS=$!
+    fi
   fi
   watch $FOLLOW "$O/out" "$O/trace" || true
   wait $FOLLOW || status=$?
   net >> "$O/net.txt"
   [ -z "$SAMPLE" ] || wait $SAMPLE
+  [ -z "$HEAPS" ] || { kill $HEAPS 2>/dev/null; wait $HEAPS 2>/dev/null || true; }
   pkill -P $SERVE 2>/dev/null || true; kill $SERVE 2>/dev/null || true; wait $SERVE 2>/dev/null || true
   SERVE= FOLLOW= SAMPLE=
   grep '^CHILD_BENCH follow' "$O/out" || { tail -20 "$O/out"; echo "run $n did not finish"; exit 1; }

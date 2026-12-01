@@ -1106,7 +1106,7 @@ state and its marker together.
 
 | File | Holds | Settings |
 |---|---|---|
-| `state.db` (schema epoch 55) | facts (kept forever), accepted blocks, headers, child indexes, proofs, stream cursors, the local mempool journal, each hosted chain's state by position and its window's by hash (§4.9c), the weigh log id | WAL, `synchronous=FULL`, a checkpoint every 10,000 pages; one writer, one reader; the store's actor on its own serial queue |
+| `state.db` (schema epoch 56) | facts (kept forever), accepted blocks, headers, child indexes, proofs, stream cursors, the local mempool journal, each hosted chain's state by position and its window's by hash (§4.9c), the weigh log id | WAL, `synchronous=FULL`, a checkpoint every 10,000 pages; one writer, one reader; the store's actor on its own serial queue |
 | `blocks/<hash>.db` | one per hosted chain, named by the SHA-256 of its path: its block bodies (each block's Volumes: its own, its transactions', its receipt witness's), rows appended, one index by CID (`BlockStore`, §4.9d) | WAL, `synchronous=FULL`; one writer, one reader |
 | `volumes/node.db` | the node's own content by hash: constants, specs and policy modules, reads awaiting execution, operator pins, the mempool's; with retention scopes (VolumeBroker) | WAL, `synchronous=FULL` |
 
@@ -2070,6 +2070,33 @@ random key each, which shares a page with fewer others as the index
 grows, towards a page each. They are 17 of the 32.6 KB; the rows,
 appended, stay flat. That is the next lever for bytes written, and the
 bench to judge it is the long one.
+
+**One index by CID a block (schema epoch 56).** Three of those indexes
+were of the same key, a block's CID: `headers`', `accepted_blocks`' and
+`child_proofs`'. Now `blocks (id, cid)` is the one, as the convention's
+one index from hash to number (geth's, Reth's): the id is given in the
+order blocks come, never reused, and keys the three tables, whose rows
+and indexes now append. Long chains (macOS, four chains, 12,000 blocks
+a chain, `PAGES`): written 1,157 → 960 MiB, 33.4 → 27.7 KB a block,
+under the 30 KB target again; `child_proofs`' index 124 → 10 MiB,
+`accepted_blocks`' 79 → 4.5, and `blocks`' index costs what `headers`'
+did. The rest by CID are inherent to content addressing (each block
+store's `content_by_cid`, the state window's, proof entries by CID) and
+grow as before.
+
+**Memory on long chains.** Peak RSS rose with a chain's length, 157 MiB
+at 3,000 blocks a chain to 249 at 12,000 (macOS; pinned Linux 120 →
+194). The heap (`HEAP=5`) put the read cache first, about 65 MB of a
+179 MB footprint: the bodies of blocks already connected, kept until
+room was needed, which a long sync makes the whole bound (64 MiB of
+charged bytes, more on the heap) and a short one never fills. Nothing
+reads a connected block's body from there again (its body is in its
+block store), so a body now goes when its block leaves every window.
+Peak RSS 249 → 172 MiB, footprint at 15 s 179 → 112 MB, wall and CPU
+unchanged. What still grows with a chain is per block and kept for the
+node's life: Lattice's block tree (about 25 MB here, 700 B a block) and
+the weigh log, each weighed header and proof by its CID strings (about
+8 MB, 230 B a block); the log could keep the tree's handles instead.
 
 ### 4.9e Decision: history in segment files (Phase 4)
 
