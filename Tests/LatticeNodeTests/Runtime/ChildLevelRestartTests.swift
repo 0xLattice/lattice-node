@@ -170,7 +170,7 @@ final class ChildLevelRestartTests: XCTestCase {
             let mine = try XCTUnwrap(restored.levels[path], "level \(path)")
             XCTAssertEqual(mine.snapshot, level.snapshot, "snapshot \(path)")
             XCTAssertEqual(mine.sync.log.id, level.sync.log.id, "log id \(path)")
-            XCTAssertEqual(mine.sync.log.entries, level.sync.log.entries, "log entries \(path)")
+            XCTAssertEqual(mine.sync.log.entries(in: mine.tree), level.sync.log.entries(in: level.tree), "log entries \(path)")
             XCTAssertEqual(mine.sync.cursors, level.sync.cursors, "cursors \(path)")
         }
     }

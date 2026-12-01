@@ -58,7 +58,7 @@ final class FactStoreRestoreTests: XCTestCase {
             XCTAssertEqual(Set(restored.levels.keys), Set(host.levels.keys), "seed \(seed)")
             for (level, live) in host.levels {
                 let rebuilt = try XCTUnwrap(restored.levels[level])
-                XCTAssertEqual(rebuilt.sync.log.entries, live.sync.log.entries, "seed \(seed) \(level): log positions")
+                XCTAssertEqual(rebuilt.sync.log.entries(in: rebuilt.tree), live.sync.log.entries(in: live.tree), "seed \(seed) \(level): log positions")
                 XCTAssertEqual(TreeDigest(rebuilt.tree), TreeDigest(live.tree), "seed \(seed) \(level): tree")
                 let facts = try XCTUnwrap(stored[level])
                 XCTAssertEqual(Set(facts.facts.map(\.id)).count, facts.facts.count, "seed \(seed) \(level): each fact once")
@@ -67,7 +67,7 @@ final class FactStoreRestoreTests: XCTestCase {
                 XCTAssertLessThan(facts.facts.count, staged[level] ?? 0, "seed \(seed) \(level)")
             }
             XCTAssertTrue(
-                host.levels[LevelWorld.alpha]?.sync.log.entries.contains { $0.kind == .proof } ?? false,
+                host.levels[LevelWorld.alpha].map { $0.sync.log.entries(in: $0.tree).contains { $0.kind == .proof } } ?? false,
                 "fixture guard: the child level logged proofs"
             )
 

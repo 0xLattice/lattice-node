@@ -369,7 +369,7 @@ public struct NodeCore: Sendable {
         logID: String,
         cursors: [ChainPath: [String: StreamCursor]]
     ) -> NodeCore {
-        let rootLog = restoredRoot.sync.log.entries
+        let rootLog = restoredRoot.sync.log.entries(in: restoredRoot.tree)
         let rootCursors = cursors[restoredRoot.chainPath] ?? [:]
         // The tree is handed over alone: the level that held it ends here.
         let tree = restoredRoot.tree

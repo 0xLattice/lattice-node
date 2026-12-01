@@ -178,14 +178,24 @@ public struct LogEntry: Sendable, Hashable {
 /// tree: a header at its block's (`ChainTree.handle(of:)`), a proof at its
 /// grind's (`grindHandle(of:at:)`, one grind, one block). Handles name the
 /// same object for the tree's lifetime, and the tree only grows, so a bit
-/// answers exactly as the entry itself would. An entry the tree has no
-/// handle for (a durable fact a restore discards) is kept by value.
+/// answers exactly as the entry itself would. The log keeps each entry as
+/// that handle too, 8 bytes, and names it back from the tree when read:
+/// kept as its CIDs, it was about 230 bytes a block for the node's life
+/// (node design §4.9d). An entry the tree has no handle for (a durable
+/// fact a restore discards) is kept by value. Read over the tree that
+/// took the entries.
 public struct WeighLog: Sendable {
     public let id: String
-    public private(set) var entries: [LogEntry] = []
+    /// Each entry, a kind tag over a handle, or over its place in `kept`.
+    private var slots: [UInt64] = []
+    private var kept: [LogEntry] = []
     private var headers = HandleBits()
     private var proofs = HandleBits()
     private var unhandled: Set<LogEntry> = []
+
+    private static let headerTag: UInt64 = 0
+    private static let proofTag: UInt64 = 1 << 32
+    private static let keptTag: UInt64 = 2 << 32
 
     public init(id: String = "") {
         self.id = id
@@ -197,7 +207,27 @@ public struct WeighLog: Sendable {
         for entry in entries { append(entry, in: tree) }
     }
 
-    public var count: UInt64 { UInt64(entries.count) }
+    public var count: UInt64 { UInt64(slots.count) }
+
+    /// Every entry, in order.
+    public func entries(in tree: ChainTree) -> [LogEntry] {
+        slots.indices.map { entry(at: $0, in: tree) }
+    }
+
+    private func entry(at index: Int, in tree: ChainTree) -> LogEntry {
+        let slot = slots[index]
+        let value = UInt32(truncatingIfNeeded: slot)
+        switch slot & ~0xFFFF_FFFF {
+        case Self.headerTag:
+            guard let block = tree.blockHash(ofHandle: value) else { preconditionFailure("a weigh log read over another tree") }
+            return .header(block)
+        case Self.proofTag:
+            guard let grind = tree.grind(ofHandle: value) else { preconditionFailure("a weigh log read over another tree") }
+            return .proof(grind.id, of: grind.block)
+        default:
+            return kept[Int(value)]
+        }
+    }
 
     public func contains(_ entry: LogEntry, in tree: ChainTree) -> Bool {
         if unhandled.contains(entry) { return true }
@@ -214,30 +244,41 @@ public struct WeighLog: Sendable {
     mutating func append(_ entry: LogEntry, in tree: ChainTree) -> Bool {
         precondition(entry.kind == .proof || entry.cid == entry.block, "a header entry names its own block")
         guard !unhandled.contains(entry) else { return false }
-        let inserted = switch entry.kind {
-        case .header: tree.handle(of: entry.block).map { headers.insert($0) }
-        case .proof: tree.grindHandle(of: entry.cid, at: entry.block).map { proofs.insert($0) }
+        switch entry.kind {
+        case .header:
+            if let handle = tree.handle(of: entry.block) {
+                guard headers.insert(handle) else { return false }
+                slots.append(Self.headerTag | UInt64(handle))
+                return true
+            }
+        case .proof:
+            if let handle = tree.grindHandle(of: entry.cid, at: entry.block) {
+                guard proofs.insert(handle) else { return false }
+                slots.append(Self.proofTag | UInt64(handle))
+                return true
+            }
         }
-        guard inserted ?? unhandled.insert(entry).inserted else { return false }
-        entries.append(entry)
+        unhandled.insert(entry)
+        slots.append(Self.keptTag | UInt64(kept.count))
+        kept.append(entry)
         return true
     }
 
     /// Entries after position `after`, at most `limit` and (beyond the
     /// first) `bytes` of IDs, with their positions.
-    func page(after: UInt64, limit: Int, bytes: Int = .max) -> (entries: [StreamEntry], hasMore: Bool) {
+    func page(after: UInt64, limit: Int, bytes: Int = .max, in tree: ChainTree) -> (entries: [StreamEntry], hasMore: Bool) {
         guard after < count else { return ([], false) }
         var page: [StreamEntry] = []
         var total = 0
         var next = Int(after)
-        while next < entries.count, page.count < limit {
-            let entry = entries[next]
+        while next < slots.count, page.count < limit {
+            let entry = entry(at: next, in: tree)
             total += entry.cid.utf8.count + entry.block.utf8.count + 16
             if !page.isEmpty, total > bytes { break }
             page.append(StreamEntry(position: UInt64(next + 1), entry: entry))
             next += 1
         }
-        return (page, next < entries.count)
+        return (page, next < slots.count)
     }
 }
 
