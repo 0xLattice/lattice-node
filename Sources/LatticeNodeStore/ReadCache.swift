@@ -128,8 +128,7 @@ package actor ReadCache: ContentSource {
         var unique: [String: [String: Data]] = [:]
         for volume in volumes { unique[volume.root] = volume.entries }
         let charges = unique.mapValues(Self.charge)
-        var victims: [(rank: Rank, block: String)]?
-        guard makeRoom(charges.values.reduce(0, +), for: rank(body: block, read: clock + 1), victims: &victims) else { return }
+        guard makeRoom(charges.values.reduce(0, +), for: rank(body: block, read: clock + 1)) else { return }
         clock += 1
         for (root, entries) in unique {
             let key = Key.body(block: block, root: root)
@@ -143,14 +142,11 @@ package actor ReadCache: ContentSource {
 
     /// Keeps entries a read asked for, each on its own.
     package func put(entries: [String: Data]) {
-        // An entry goes before every body in a window and after every other
-        // body, so the bodies it may evict are the same for the whole batch.
-        var victims: [(rank: Rank, block: String)]?
         for (cid, data) in entries {
             let key = Key.entry(cid)
             evict(entry: key)
             let charge = Self.charge([cid: data])
-            guard makeRoom(charge, for: (1, 0, UInt64.max - (clock + 1)), victims: &victims) else { continue }
+            guard makeRoom(charge, for: (1, 0, UInt64.max - (clock + 1))) else { continue }
             clock += 1
             held[key] = Held(entries: [cid: data], bytes: charge, read: clock)
             link(key)
@@ -189,34 +185,39 @@ package actor ReadCache: ContentSource {
     /// Evicts what goes before `rank` until `charge` fits. False, having
     /// evicted only what goes before it, when it does not.
     ///
-    /// `victims` are the bodies that go before `rank`, last first, found
-    /// once and kept for the rest of a put. Only a body in a window can go
-    /// after a read's entries, so while every held body is in a window an entry
-    /// looks at no body: refusing it costs nothing while the cache is full
-    /// of bodies the windows need.
-    private func makeRoom(_ charge: Int, for rank: Rank, victims: inout [(rank: Rank, block: String)]?) -> Bool {
+    /// Each eviction takes the body that goes first by one pass over the
+    /// bodies, not a sort of them all: once the cache is full, every put
+    /// evicts, and a sort a put was most of a long sync's CPU (§4.9d). Only
+    /// a body in a window can go after a read's entries, so while every
+    /// held body is in a window an entry looks at no body: refusing it
+    /// costs nothing while the cache is full of bodies the windows need.
+    private func makeRoom(_ charge: Int, for rank: Rank) -> Bool {
         guard charge <= maximumBytes else { return false }
         while bytes + charge > maximumBytes {
-            if victims == nil, rank.0 == 0 || outsideWindow > 0 {
-                victims = bodies.compactMap { block, body in
-                    let candidate = self.rank(body: block, read: body.read)
-                    return candidate > rank ? (candidate, block) : nil
-                }.sorted { $0.rank < $1.rank }
-            }
-            var first: (rank: Rank, body: String?)? = victims?.last.map { ($0.rank, $0.block) }
+            var first: (rank: Rank, body: String?)?
+            if rank.0 == 0 || outsideWindow > 0, let body = firstBody(before: rank) { first = (body.rank, body.block) }
             if let oldest, let entry = held[oldest] {
                 let candidate: Rank = (1, 0, UInt64.max - entry.read)
                 if first.map({ candidate > $0.rank }) ?? true { first = (candidate, nil) }
             }
             guard let first, first.rank > rank else { return false }
             if let block = first.body {
-                victims?.removeLast()
                 evict(body: block)
             } else if let oldest {
                 evict(entry: oldest)
             }
         }
         return true
+    }
+
+    /// The held body that goes first, when it goes before `rank`.
+    private func firstBody(before rank: Rank) -> (rank: Rank, block: String)? {
+        var first: (rank: Rank, block: String)?
+        for (block, body) in bodies {
+            let candidate = self.rank(body: block, read: body.read)
+            if candidate > rank, first.map({ candidate > $0.rank }) ?? true { first = (candidate, block) }
+        }
+        return first
     }
 
     /// Makes `key` the most recently read.
