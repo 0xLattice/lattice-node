@@ -404,6 +404,20 @@ final class AbsentContentTests: XCTestCase {
         let nextKept = await ordered.fetch(["b", "c", "d"])
         XCTAssertEqual(Set(nextKept.keys), ["b", "d"], "the next to connect evicts the furthest ahead")
 
+        // Bodies whose blocks left their windows go least recently read
+        // first, whatever order they left in.
+        let byRead = ReadCache(maximumBytes: 2 * charge("a"))
+        await byRead.order(bodies: ["a": 0, "b": 1], leaving: [])
+        await byRead.put([volume("a", 7)], block: "a")
+        await byRead.put([volume("b", 7)], block: "b")
+        _ = await byRead.fetch(["b"])
+        _ = await byRead.fetch(["a"])
+        await byRead.order(bodies: [:], leaving: ["a"])
+        await byRead.order(bodies: [:], leaving: ["b"])
+        await byRead.put([volume("c", 7)], block: "c")
+        let leastRecentFirst = await byRead.fetch(["a", "b", "c"])
+        XCTAssertEqual(Set(leastRecentFirst.keys), ["a", "c"], "b, read before a, goes first though it left last")
+
         // A read keeps only the entries it asked for, and none of them is a
         // Volume: a peer chooses what it sends with one.
         struct Peer: ContentSource {
