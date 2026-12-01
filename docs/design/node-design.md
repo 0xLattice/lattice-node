@@ -59,6 +59,7 @@
   - [4.9b Storage: three requirements, one mechanism (Phase 4 analysis)](#49b-storage-three-requirements-one-mechanism-phase-4-analysis)
   - [4.9c Decision: current state by position, recent state by hash (Phase 4)](#49c-decision-current-state-by-position-recent-state-by-hash-phase-4)
   - [4.9d Redesign: chain history written once, in order, one record per block](#49d-redesign-chain-history-written-once-in-order-one-record-per-block)
+  - [4.9e Decision: history in segment files (Phase 4)](#49e-decision-history-in-segment-files-phase-4)
   - [4.10 Workers and scheduling](#410-workers-and-scheduling)
   - [4.11 Mempool and the operator's promises](#411-mempool-and-the-operators-promises)
   - [4.12 Representation: identifiers and wire format](#412-representation-identifiers-and-wire-format)
@@ -2069,6 +2070,57 @@ random key each, which shares a page with fewer others as the index
 grows, towards a page each. They are 17 of the 32.6 KB; the rows,
 appended, stay flat. That is the next lever for bytes written, and the
 bench to judge it is the long one.
+
+### 4.9e Decision: history in segment files (Phase 4)
+
+**Why look.** After §4.9d and the checkpoint interval, the four-chain sync
+writes 199 MiB, 22.4 KB a block, to keep about 40 MiB of history (facts
+10.6, headers 8.9, child proofs and proof entries 6.8, the block index 1.7,
+bodies 11.8). SQLite writes each history byte at least twice, to its log
+and again at the checkpoint, and rewrites a table's partly filled tail page
+at each commit. geth's freezer, Reth's static files and Bitcoin's
+`blk*.dat` keep history in append-only files outside the database, written
+once, with only the lookups by hash in the database.
+
+**Measured, by table (four-chain sync, page accounting, before the
+checkpoint interval; MiB written / kept).**
+
+| History | Rows (append-only) | Its random-key index |
+|---|---|---|
+| Facts | 41.1 / 10.6 | — (found through `accepted_blocks`) |
+| Headers | 20.0 / 8.9 | 17.2 (by CID) |
+| Child proofs, proof entries | 14.2 / 6.8 | 20.4 |
+| Block index (`accepted_blocks`) | 8.4 / 1.7 | 10.0 |
+| Bodies (block stores) | 26.3 / 11.8 | 28.0 (`content_by_cid`) |
+| **History in all** | **110 / 40** | **76** |
+| State (§4.9c) | 29 | — |
+
+**What segment files would save.** Only the rows' column: written once,
+about their size, plus the file system's partial last block at each commit
+(341 commits × a file per chain, ~5 MiB). The indexes stay in SQLite: a
+lookup by hash needs one, as in every client above. Rows 110 → ~45 MiB, so
+the run's writes fall by about 65 MiB of 224, **~30%**; with the checkpoint
+interval, which already halved what the rows cost at checkpoints, nearer
+20%.
+
+**What it costs.** A second durable store beside SQLite, with the recovery
+contract that comes with it: a segment appended and synced before the
+commit that names its offsets, and on start every segment cut back to the
+last committed offset (Bitcoin's order). Readers by offset. Pruning by
+whole files, which a block store's per-block release does not fit without
+compaction. Every fsync is a second one per commit on Linux, where an
+fsync, not a byte, is the unit of cost (§4.9b). And the facts' log is the
+node's recovery record: moving it out of `state.db` gives up the one
+atomic step (§4.9c), the reason state moved back into one file.
+
+**Decision.** Not now. The saving is 20–30% of bytes written, which the
+cost objective does not ask for (25.0 KB a block on eight chains, under
+its 30 KB), and it costs a second store, a second fsync per commit and the
+one atomic step, the exact machinery §4.9c removed. Revisit when the
+large-block bench exists and shows bodies, not indexes, dominating, or when
+pruning by file is wanted for its own sake; bodies alone are the first
+candidate then (26 MiB of 110, no atomic-step cost: a block store is
+already its own file).
 
 ### 4.10 Workers and scheduling
 
