@@ -224,6 +224,9 @@ their peers, or mined again from their specs.
 
 Notes for specific upgrades:
 
+- **6.0.0.** The storage schema changed (epoch 50 → 56): wipe and sync
+  again, as above. A node then holds each block's body in memory only
+  until the block connects, and keeps far less per hosted chain.
 - **Per-chain `peers`.** Releases before chains had their own peer lists
   read `peers` only as an array and refuse the keyed form. Before going back
   to one, rewrite `peers` as Nexus's array.
