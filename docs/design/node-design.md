@@ -2058,7 +2058,10 @@ bodies of connected blocks) to evict one or two. Now the bodies of blocks
 in no window, the ones that go first, are a list by last read, its oldest
 the first to go; only when every body held is in a window are they
 looked through. CPU 84–85 → 45.2–45.6 s (1.25 ms a block, the short
-run's), wall 52–57 → 19.7–22.2 s, the leaves 248 → 725 blocks a second.
+run's), wall 52–57 → 19.7–22.2 s, the leaves 248 → 725 blocks a second. Pinned
+Linux (CI, one CPU, two runs each): CPU 180.7–181.5 → 83.0–84.1 s (4.98 →
+2.29 ms a block, the short run's), wall 184 → 86–87 s; written 33.4 KB a
+block either way.
 (2) Bytes written a block rose 22.5 → 32.6 KB, past the 30 KB target: the
 indexes keyed by CID (`headers`', `child_proofs`', `accepted_blocks`',
 `proof_entries`', each block store's `content_by_cid`) take an insert at a
