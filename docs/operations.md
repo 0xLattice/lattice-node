@@ -227,6 +227,10 @@ Notes for specific upgrades:
 - **6.0.0.** The storage schema changed (epoch 50 → 56): wipe and sync
   again, as above. A node then holds each block's body in memory only
   until the block connects, and keeps far less per hosted chain.
+  Sync from scratch with 6.0.1 or later, not 6.0.0: on a chain with a
+  block of many stale children (testnet has one with 973), 6.0.0 spends
+  each step ordering them, and on a one-core host never catches up.
+  6.0.1 reads the same store.
 - **Per-chain `peers`.** Releases before chains had their own peer lists
   read `peers` only as an array and refuse the keyed form. Before going back
   to one, rewrite `peers` as Nexus's array.

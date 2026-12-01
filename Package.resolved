@@ -1,5 +1,5 @@
 {
-  "originHash" : "7f4c5d245baa0c71e27ac9ecb9f064c83ce1be1ac69c0c8b29946b4a08fa93ba",
+  "originHash" : "3d61affa8f3161ce72801f699d7defd73da8137b8b805a6b478318fb00601a20",
   "pins" : [
     {
       "identity" : "arraytrie",
@@ -78,8 +78,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/0xLattice/Lattice.git",
       "state" : {
-        "revision" : "139023dad0a70306d3f797039ed4bcd374e85815",
-        "version" : "59.7.0"
+        "revision" : "bb7b38f3f7e15ab85761e986ed72b39e273981f1",
+        "version" : "59.7.1"
       }
     },
     {
