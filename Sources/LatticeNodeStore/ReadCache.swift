@@ -19,9 +19,10 @@ import LatticeNodeConfig
 /// reader checks it again. It is not the Volume store: nothing here is
 /// stored until a block's execution finds it valid.
 ///
-/// Bounded in bytes, each entry charged as a session charges it. When room
-/// is needed, what goes first: bodies of blocks in no chain's body window
-/// (connected, or off the best chain), then the entries reads asked for,
+/// A body goes when its block leaves every chain's body window (connected,
+/// or off the best chain). Bounded in bytes, each entry charged as a
+/// session charges it. When room is needed, what goes first: bodies put
+/// for blocks in no window, then the entries reads asked for,
 /// then bodies furthest ahead of their chain's next block to connect
 /// (`order(bodies:leaving:)`), the least recently read first among equals.
 /// What would go before everything it would have to evict is not kept. What
@@ -92,12 +93,16 @@ package actor ReadCache: ContentSource {
     /// The window blocks whose distance from their chain's next block to
     /// connect (0 for that block) changed, each by its distance, and the
     /// blocks that left every window: the order their bodies are needed in.
+    /// A block that left connected, its body stored, or left the best
+    /// chain: its body goes now, not when room is needed. Kept until then,
+    /// the bodies of connected blocks filled the bound on a long sync, a
+    /// third of the node's memory, for reads that never came (§4.9d).
     package func order(bodies distances: [String: Int], leaving left: Set<String>) {
         for (block, distance) in distances where self.distances.updateValue(distance, forKey: block) == nil {
             if bodies[block] != nil { unlinkOutside(block) }
         }
         for block in left where self.distances.removeValue(forKey: block) != nil {
-            if bodies[block] != nil { linkOutside(block) }
+            evict(body: block)
         }
     }
 
