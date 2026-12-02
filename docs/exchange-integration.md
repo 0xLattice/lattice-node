@@ -5,8 +5,7 @@ Nexus and sends withdrawals. Everything here uses the node's own HTTP API;
 there is no separate wallet daemon.
 
 > **To be decided by the Lattice team before this page is published:** the
-> recommended confirmation depth ([Confirmations](#confirmations)) and the
-> display unit ([Amounts](#amounts)). Both are marked **TBD** below.
+> display unit ([Amounts](#amounts)), marked **TBD** below.
 
 ## At a glance
 
@@ -96,11 +95,20 @@ transfer. You do not need those routes to list Nexus.
 
 ### Confirmations
 
-**Recommended depth: TBD blocks.**
+**The depth is each operator's choice.** Lattice has no protocol finality:
+a block is as safe as the work built on it, and how much work is enough
+depends on the value at risk. Choose it as you would for any proof-of-work
+coin:
 
-Lattice has no protocol finality. A block is as safe as the work built on it,
-so the depth to require depends on Nexus's hash rate and the value at risk.
-At a one-hour block time, every confirmation is about an hour.
+- Weigh what an attacker would have to redo, the network's hash rate over
+  the blocks you wait for, against the largest deposit you credit at that
+  depth. Many exchanges scale the depth with the amount.
+- At a one-hour block time, every confirmation is about an hour.
+- Watch for reorganizations as [above](#crediting-incoming-coin), whatever
+  depth you choose.
+
+This is not the node's [node-local finality](configuration.md#node-local-finality)
+window, which an exchange's node keeps off.
 
 ## Sending withdrawals
 
