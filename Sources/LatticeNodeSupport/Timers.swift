@@ -55,12 +55,6 @@ package enum Timers {
         }
     }
 
-    package enum Retry<T: Sendable>: Sendable {
-        case value(T)
-        case cancelled
-        case stale
-    }
-
     package enum Step<T: Sendable>: Sendable {
         case again
         case done(T)

@@ -605,14 +605,6 @@ public struct IvyRootContentSource: Sendable {
         canAsk = { _, _, _ in true }
     }
 
-    public func withRoot<T: Sendable>(
-        _ rootCID: String,
-        operation: @Sendable (Session) async throws -> T
-    ) async rethrows -> T {
-        let result = try await withRootTracing(rootCID, operation: operation)
-        return result.value
-    }
-
     /// Runs `operation` over a session for `rootCID`. The session reserves
     /// `reserving` bytes (at most `maximumStorageBytes`, which is also the
     /// default) from the node's budget when it first asks a peer, waiting

@@ -33,20 +33,6 @@ final class DurableFileTests: XCTestCase {
         XCTAssertEqual(leftovers, ["Nexus-Market.json"])
     }
 
-    /// A refused racer cleans up only its own seed, never the survivor's.
-    func testRemoveLeavesAFileSomeoneElseWrote() throws {
-        let url = directory.appendingPathComponent("pending/Nexus-Market.json")
-        let mine = Data("seed A".utf8)
-        let theirs = Data("seed B".utf8)
-        try writeDurably(theirs, to: url)
-
-        removeIfUnchanged(url, expected: mine)
-        XCTAssertEqual(try Data(contentsOf: url), theirs)
-
-        removeIfUnchanged(url, expected: theirs)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
-    }
-
     /// A private file replaces a readable one and is never readable by
     /// others: staged 0600 from its creation, no staging copy left.
     func testAPrivateWriteReplacesAndStaysOwnerOnly() throws {

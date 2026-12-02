@@ -45,8 +45,6 @@ package struct ReadEndpointRequestMessage: CanonicalJSONMessage, Equatable, Send
 /// The answer: sent only by a host of `chainPath` that declared a URL; no
 /// answer means no.
 package struct ReadEndpointResponseMessage: CanonicalJSONMessage, Equatable, Sendable {
-    package static let maximumURLBytes = SettingLimits.maximumPublicReadURLBytes
-
     package let chainPath: [String]
     package let requestID: UInt64
     package let url: String

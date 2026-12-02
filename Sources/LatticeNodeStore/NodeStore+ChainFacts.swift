@@ -217,22 +217,6 @@ extension NodeStore {
         return fact
     }
 
-    /// Convenience for seeding and focused store tests.
-    package func stageChainFacts(
-        _ batches: [BlockImportBatch],
-        logID: String,
-        cursors: [String: StreamCursor] = [:],
-        at path: ChainPath = ["Nexus"]
-    ) throws {
-        try stageNodeFacts([
-            NodeFactBatch(
-                path: path,
-                facts: batches,
-                cursors: cursors
-            ),
-        ], logID: logID)
-    }
-
     /// The level's newest seq, 0 when it holds no fact.
     package static func lastSeq(at path: String, in database: NodeSQLite) throws -> Int64 {
         try database.row(
