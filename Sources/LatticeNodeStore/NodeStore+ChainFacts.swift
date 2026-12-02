@@ -291,8 +291,8 @@ extension NodeStore {
 
     /// The chains a `forget` began and has not finished.
     package func forgetting() throws -> Set<ChainPath> {
-        Set(try database.query("SELECT key FROM core_meta WHERE key LIKE 'forget %'").compactMap {
-            $0["key"]?.textValue.map { $0.dropFirst("forget ".count).split(separator: "/").map(String.init) }
+        Set(try database.rows(ChainFactMetadataRow.self, "SELECT key, value FROM core_meta WHERE key LIKE 'forget %'").map {
+            try $0.key.dropFirst("forget ".count).split(separator: "/").map(String.init)
         })
     }
 
@@ -386,6 +386,7 @@ package struct ChainFactMetadataRow: NodeStoreRecord {
     private let row: Row
 
     package init(_ row: Row) { self.row = row }
+    package var key: String { get throws { try row.text("key") } }
     package var value: String { get throws { try row.text("value") } }
 }
 
