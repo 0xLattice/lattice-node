@@ -152,9 +152,15 @@ is not subtracted.
 
 ## Upgrades
 
-Releases do not migrate stored data. A consensus or storage change is a flag
-day: every node stops, wipes its chain storage and syncs again
-([Upgrades](operations.md#upgrades)). Keys live outside chain storage and are
-not touched, but back them up separately. Pause deposits and withdrawals
-across an upgrade, and resume them once the node is back at the network's
-tip.
+Consensus has not changed since release 4.0.0: every release since
+validates the same chain, and upgrading does not affect balances or history.
+
+Most upgrades are a binary swap and a restart. A release that changes the
+node's storage schema is the exception: it does not migrate stored data, so
+the node refuses to start on the old store and must delete its local chain
+storage and sync again ([Upgrades](operations.md#upgrades)). That is local
+to the node. The chain is not reset, and keys live outside chain storage and
+are not touched; back them up separately all the same.
+
+Pause deposits and withdrawals across an upgrade, and resume them once the
+node is back at the network's tip.
