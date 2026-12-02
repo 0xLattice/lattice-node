@@ -235,6 +235,9 @@ Notes for specific upgrades:
   configuration is deleted in the background, so the other chains keep
   syncing; before, each dropped chain stopped all sync for minutes. A node
   whose deletion a stop or crash cut short finishes it at the next start.
+- **6.0.3.** Reads and writes the same store as 6.0.0. Reading the stored
+  chain facts at start decodes each fact about nine times faster, roughly
+  halving the read part of a start.
 - **Per-chain `peers`.** Releases before chains had their own peer lists
   read `peers` only as an array and refuse the keyed form. Before going back
   to one, rewrite `peers` as Nexus's array.
