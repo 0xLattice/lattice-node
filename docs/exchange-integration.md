@@ -157,10 +157,20 @@ validates the same chain, and upgrading does not affect balances or history.
 
 Most upgrades are a binary swap and a restart. A release that changes the
 node's storage schema is the exception: it does not migrate stored data, so
-the node refuses to start on the old store and must delete its local chain
-storage and sync again ([Upgrades](operations.md#upgrades)). That is local
-to the node. The chain is not reset, and keys live outside chain storage and
-are not touched; back them up separately all the same.
+the node refuses to start on the old store and must delete its chain storage
+and sync again ([Upgrades](operations.md#upgrades)).
+
+A node that syncs again gets every block from its peers. The wipe costs only
+that node's time as long as other nodes still hold and serve the chain, so:
+
+- upgrade nodes one at a time, and let each reach the tip before the next
+  is wiped. Releases interoperate, so a node not yet upgraded serves one
+  that is;
+- if you run one node, check before wiping that it has peers at the tip;
+- never wipe every node that holds a chain. Nothing else has its blocks.
+
+Keys live outside chain storage and are not touched; back them up
+separately all the same.
 
 Pause deposits and withdrawals across an upgrade, and resume them once the
 node is back at the network's tip.
