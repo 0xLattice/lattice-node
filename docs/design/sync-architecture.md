@@ -104,11 +104,14 @@ the runtime to them:
 1. **The core performs no I/O.** It returns effects; the loop runs them.
 2. **The loop never waits for the network or for long computation.** That
    work runs as a job on the worker pool or as a task, and its result comes
-   back as an input. One exception: when a chain stops being hosted, and
+   back as an input. Two exceptions: when a chain stops being hosted, and
    when the node stops, the loop cancels that chain's count repair and
    waits for it to end, so no repair writes after its chain's counts are
    dropped; a state sync or heal deep in a network read keeps the loop until
-   its fetch notices the cancellation.
+   its fetch notices the cancellation. And before a level starts while
+   chains no longer hosted are being deleted, the loop waits for that
+   deletion to end, as it may be deleting the level's own chain; it runs
+   off the loop otherwise.
 3. **The loop never waits on something only the loop can finish.** A job or
    an RPC handler that needs live state sends the loop an input
    (`LiveLevels`) and waits; the loop never waits on a job.
@@ -142,6 +145,7 @@ the runtime to them:
 | Returned transactions after a reorganisation | the rest queue | never: they go back to the pool, which judges them on its tip |
 | Body fetches | a task per body | cancelled when the body leaves its level's window (`cancelBody`), and when the level is no longer hosted |
 | Count repairs (check, heal, state sync) | a task, one per chain at a time | cancelled when the chain is no longer hosted; a result whose id is not the one running is dropped |
+| Release of the chains no longer hosted | a task (`Retention.release`), one at a time, a batch of a chain's rows a transaction | cancelled when the node stops (the next start finishes it); awaited before a level starts (`Retention.clear`), which may be one it is letting go of |
 | Maintenance passes | a task (`NodeRuntime.spawn`), one at a time | never: one asked for meanwhile runs next, once |
 | Maintenance cadence | one task for the runtime's life | cancelled first when the node stops |
 | Transaction fetches | a task per announcement (`spawn`), at most 64 | never: bounded by the cap and the fetch's timeout; a fetched one already pooled is refused by the pool |

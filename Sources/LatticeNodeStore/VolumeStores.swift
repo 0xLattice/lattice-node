@@ -38,8 +38,10 @@ package enum ReadScope: Hashable, Sendable {
 /// A chain's reads that asked every store probed each in turn and missed in
 /// all but one, which cost 17% more CPU with eight children.
 ///
-/// The set of stores changes only on the loop, when the operator's
-/// configuration hosts or drops a chain, and at a start; each change
+/// The set of stores changes one change at a time: at a start, on the loop
+/// when the operator's configuration hosts a chain, and in the release of
+/// the chains it dropped, which runs off the loop and which the loop waits
+/// for before it opens a store (`Retention.clear`); each change
 /// publishes an immutable `Snapshot` (the stores, each scope's reading
 /// order, and its readers), which every read takes as it is
 /// (`PublishedValue`).
@@ -168,7 +170,7 @@ package final class VolumeStores: Sendable {
     }
 
     /// A chain this node starts to host: its store is opened (made, the
-    /// first time). On the loop only.
+    /// first time). On the loop, or at a start, only.
     package func open(at path: ChainPath) throws {
         var stores = snapshot.stores
         guard stores[path] == nil else { return }

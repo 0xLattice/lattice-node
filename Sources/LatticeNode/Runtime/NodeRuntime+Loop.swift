@@ -18,7 +18,8 @@ extension NodeRuntime {
     /// Its contract (docs/design/sync-architecture.md, "The loop's
     /// contract"): the core performs no I/O; the loop never waits for the
     /// network or long computation (but for a dropped chain's count repair,
-    /// which it cancels and waits out so it writes nothing after), nor on
+    /// which it cancels and waits out so it writes nothing after, and a
+    /// running release before a level starts), nor on
     /// anything only the loop can finish; only the loop changes the core, by stepping it; a step's
     /// writes complete before what they make true is published (persist,
     /// then publish, then the rest); and every job and task has a rule for
@@ -189,7 +190,7 @@ extension NodeRuntime {
                 // A stopped level's job: what it reports is for no level,
                 // or for one hosted again since, which starts over.
                 guard !abandoned else {
-                    await releaseWhenIdle()
+                    releaseWhenIdle()
                     return true
                 }
                 for event in events {
@@ -264,6 +265,10 @@ extension NodeRuntime {
                 readModel.reprojected(path)
                 refreshView(path)
                 return true
+            case .released(let id):
+                retention.released(id)
+                releaseWhenIdle()
+                return true
             case .stateFilled(let path, let ok):
                 retention.filled(path, ok: ok)
                 await retention.settleState(core.levels)
@@ -299,8 +304,9 @@ extension NodeRuntime {
         /// Host the children `next` lists, and only those: a level no longer
         /// listed stops with every level below it, and a newly listed one
         /// starts, parent first, as it would at boot. What a chain no longer
-        /// configured stored is let go of once its level's running jobs end;
-        /// listing it again syncs it from peers. A level that cannot start
+        /// configured stored is let go of off the loop once its level's
+        /// running jobs end; listing it again waits for that release, then
+        /// syncs it from peers. A level that cannot start
         /// is left out, and the error says why; its data stays, as it is
         /// still configured.
         mutating func host(_ next: NodeConfiguration) async throws {
@@ -312,8 +318,21 @@ extension NodeRuntime {
                 await retention.unhost(path)
             }
             var failure: (any Error)?
+            let starting = Set(next.hostedChildren.filter { core.levels[$0] == nil })
+            var unfinished: Set<ChainPath> = []
+            if !starting.isEmpty {
+                do {
+                    unfinished = try await retention.clear(for: starting)
+                } catch {
+                    (unfinished, failure) = (starting, error)
+                }
+            }
             for path in next.hostedChildren where core.levels[path] == nil {
                 do {
+                    // A level under one that cannot start does not either.
+                    if let cut = unfinished.first(where: { path.starts(with: $0) }) {
+                        throw NodeStorageError.releaseUnfinished(cut)
+                    }
                     try await start(path, specs: next.childSpecs)
                 } catch NodeRuntimeError.stopped {
                     throw NodeRuntimeError.stopped
@@ -336,7 +355,7 @@ extension NodeRuntime {
             // what it reports is dropped. Its chain is let go of once none
             // of them still runs: they store what they execute.
             jobs.abandon { core.levels[$0] == nil }
-            await releaseWhenIdle()
+            releaseWhenIdle()
             for (id, entry) in replies where core.levels[entry.path] == nil {
                 replies[id] = nil
                 entry.reply.resume(throwing: NodeRuntimeError.unknownChain)
@@ -378,9 +397,9 @@ extension NodeRuntime {
 
         /// Lets go of the chains the configuration no longer hosts, once
         /// no running job is one of theirs (`Retention.release`).
-        mutating func releaseWhenIdle() async {
+        mutating func releaseWhenIdle() {
             let configured = retention.configured
-            await retention.release(jobsRunning: jobs.runs { !configured.contains($0) })
+            retention.release(jobsRunning: jobs.runs { !configured.contains($0) })
         }
 
         /// One child level started over what it journaled, as boot does,

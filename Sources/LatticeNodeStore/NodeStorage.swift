@@ -21,6 +21,9 @@ public enum NodeStorageError: Error, Equatable, Sendable {
     /// A child block's own content was obtained, and the receipt proofs its
     /// withdrawals need, which travel with it, were not: no peer served them.
     case receiptProofsUnavailable(String)
+    /// A chain to be hosted whose release a stop or a crash cut short, and
+    /// whose release failed again (logged).
+    case releaseUnfinished([String])
 }
 
 public enum ChainPhase: String, Sendable {

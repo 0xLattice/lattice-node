@@ -39,6 +39,13 @@ extension NodeRuntime {
         /// Chains left the configuration: their data is let go of once no
         /// running job is of a chain not configured.
         var releasing = false
+        /// The release running off the loop, at most one: dropping a large
+        /// chain's rows takes minutes on a slow volume, a batch a
+        /// transaction, and the steps of the chains still hosted go on
+        /// between them. It ends with `.released` and its number: one
+        /// awaited before (`clear`) is not the one running.
+        var releaseTask: Task<Void, Never>?
+        var releases: UInt64 = 0
 
         init(storage: NodeStorage, state: StateBackend, remote: IvyRootContentSource, inputs: Inputs, configured: Set<ChainPath>) {
             self.storage = storage
@@ -55,19 +62,43 @@ extension NodeRuntime {
             configured = next
         }
 
-        /// Lets go of the chains the configuration no longer hosts, unless
-        /// a job of theirs still runs: they store what they execute.
-        mutating func release(jobsRunning: Bool) async {
-            guard releasing, !jobsRunning else { return }
+        /// Lets go of the chains the configuration no longer hosts, off the
+        /// loop, unless a job of theirs still runs (they store what they
+        /// execute) or a release already does (this one starts when it
+        /// ends).
+        mutating func release(jobsRunning: Bool) {
+            guard releasing, !jobsRunning, releaseTask == nil else { return }
             releasing = false
-            await storage.letGoOfChains(except: configured)
+            releases += 1
+            let (storage, inputs, configured, id) = (storage, inputs, configured, releases)
+            releaseTask = Task {
+                await storage.letGoOfChains(except: configured)
+                inputs.yield(.released(id))
+            }
+        }
+
+        /// The release numbered `id` ended.
+        mutating func released(_ id: UInt64) {
+            if id == releases { releaseTask = nil }
+        }
+
+        /// Before levels start: the running release ends first, as it may
+        /// be letting go of one of them; then what a release cut short left
+        /// of one is let go of (`NodeStorage.finishReleases`). Returns those
+        /// whose release did not finish: they cannot start.
+        mutating func clear(for starting: Set<ChainPath>) async throws -> Set<ChainPath> {
+            await releaseTask?.value
+            releaseTask = nil
+            return try await storage.finishReleases(of: starting)
         }
 
         /// A start, before any step: what a run before left is let go of,
         /// and each chain's rows sent to its act-on tip.
         mutating func start(_ levels: [ChainPath: ChainCore]) async {
-            // What a chain the configuration does not host left goes first.
-            await storage.letGoOfChains(except: configured)
+            // What a chain the configuration does not host left goes, off
+            // the loop (`release`).
+            releasing = true
+            release(jobsRunning: false)
             // With no bodies kept beyond the working set, a start lets go
             // of the ones a run that kept them left, before any step.
             for (path, level) in levels { bodyTips[path] = level.snapshot.actOnTip }
@@ -168,8 +199,11 @@ extension NodeRuntime {
 
         mutating func stop() async {
             for task in fills.values { task.cancel() }
+            releaseTask?.cancel()
             for task in fills.values { await task.value }
+            await releaseTask?.value
             fills = [:]
+            releaseTask = nil
         }
 
         /// The bodies of the blocks this step found invalid go. Then the

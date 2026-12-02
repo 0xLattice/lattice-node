@@ -172,8 +172,13 @@ extension NodeStorage {
         }
         var failed: [ChainPath] = []
         // Deepest first: a chain's facts outlive those of the chains under it.
-        for path in held.subtracting(hosted).sorted(by: { $0.count > $1.count }) where await !letGo(ofChain: path) {
-            failed.append(path)
+        // A stop ends it between chains, or between a chain's transactions.
+        for path in held.subtracting(hosted).sorted(by: { $0.count > $1.count }) {
+            guard !Task.isCancelled else {
+                failed.append(path)
+                continue
+            }
+            if await !letGo(ofChain: path) { failed.append(path) }
         }
         // A store no fact names (a chain that never journaled, or one whose
         // facts went after its store did): removed too.
@@ -181,10 +186,27 @@ extension NodeStorage {
         return failed
     }
 
+    /// The chains of `hosted` whose release began and did not finish (a
+    /// stop or a crash cut it short): each is finished, and its store
+    /// opened again empty, before its level starts, which would otherwise
+    /// read what is left of its facts. Returns those not finished
+    /// (logged): they cannot start.
+    package nonisolated func finishReleases(of hosted: Set<ChainPath>) async throws -> Set<ChainPath> {
+        var unfinished: Set<ChainPath> = []
+        for path in try await store.forgetting().intersection(hosted).sorted(by: { $0.count > $1.count }) {
+            guard await letGo(ofChain: path) else {
+                unfinished.insert(path)
+                continue
+            }
+            try stores.open(at: path)
+        }
+        return unfinished
+    }
+
     /// Everything kept only for the chain at `path` goes, content first:
     /// its block store, with every body; its rules and its blocks' reads in
     /// the node's store; its local and pooled transactions (pinned in the
-    /// node's store); then its facts, in one transaction. What another chain needs is in that chain's own
+    /// node's store); then its facts, a batch a transaction (`NodeStore.forget`). What another chain needs is in that chain's own
     /// store, and the operator's pins in the root's. A fact naming content
     /// that is gone is no fault: it is read again from peers
     /// (NODE-STORAGE-002.f), so a release cut short leaves a store the
@@ -203,7 +225,13 @@ extension NodeStorage {
                 try await removeLocalTransaction(item.transactionCID)
             }
             try await releaseLivePool(of: path)
-            let blocks = try await store.forget(path)
+            var blocks = 0
+            var done = false
+            while !done {
+                try Task.checkCancellation()
+                let batch = try await store.forget(path)
+                (blocks, done) = (blocks + batch.blocks, batch.done)
+            }
             logLine("lattice-node: \(chain) is not hosted: let go of its data (\(blocks) blocks)")
             return true
         } catch {

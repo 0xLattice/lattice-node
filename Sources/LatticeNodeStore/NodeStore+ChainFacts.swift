@@ -263,10 +263,11 @@ extension NodeStore {
         })
     }
 
-    /// Every chain this store holds a fact, a cursor or a child proof of:
-    /// one index seek per chain, not a pass over the rows.
+    /// Every chain this store holds a fact, a cursor or a child proof of,
+    /// or began to forget: one index seek per chain, not a pass over the
+    /// rows.
     package func chainPaths() throws -> Set<ChainPath> {
-        var paths: Set<ChainPath> = []
+        var paths = try forgetting()
         for (table, column) in [("admission_facts", "chain_path"), ("stream_cursors", "chain_path"), ("child_proofs", "chain")] {
             var last = ""
             while let chain = try database.row(
@@ -281,41 +282,77 @@ extension NodeStore {
         return paths
     }
 
-    /// The blocks of the chain at `path` no other chain holds too: those
-    /// whose header records `forget` drops.
-    package func ownBlocks(_ path: ChainPath) throws -> [String] {
-        let (own, params) = try ownBlocksQuery(path)
-        return try database.rows(from: "accepted_blocks", own, params: params).map { try $0.text("cid") }
+    /// How many of a chain's blocks, facts and state rows of each table one
+    /// `forget` transaction drops. A chain of 300,000 blocks dropped in one
+    /// transaction held the store 7 s on a laptop's SSD and minutes on a
+    /// Fly volume, and every other chain's step waited for it; a batch
+    /// takes tens of milliseconds.
+    package static let forgetBatch: Int64 = 1000
+
+    /// The chains a `forget` began and has not finished.
+    package func forgetting() throws -> Set<ChainPath> {
+        Set(try database.query("SELECT key FROM core_meta WHERE key LIKE 'forget %'").compactMap {
+            $0["key"]?.textValue.map { $0.dropFirst("forget ".count).split(separator: "/").map(String.init) }
+        })
     }
 
-    private func ownBlocksQuery(_ path: ChainPath) throws -> (String, [NodeSQLiteValue]) {
+    /// Drops part of what this store keeps for the chain at `path`, in a
+    /// transaction of its own so the node's other writes come between;
+    /// called again until it returns done. Each drops up to
+    /// `forgetBatch` of its blocks (their index rows, and the header
+    /// records of those no other chain holds too), of its facts, and of
+    /// each table's state rows; the last its cursors, its child proofs and
+    /// the proof entries no proof left names. Child indexes stay: a leaf
+    /// chain's blocks carry no child, and all such blocks, on any chain,
+    /// share one child index; telling which of a parent chain's another
+    /// header still names takes a pass over every header.
+    /// The first marks the chain (`forgetting`) until the last: one cut
+    /// short is still held, and is finished before it is hosted again.
+    /// Returns how many blocks' header records went, and whether nothing of
+    /// the chain is left.
+    package func forget(_ path: ChainPath, batch: Int64 = forgetBatch) throws -> (blocks: Int, done: Bool) {
         let chain = path.joined(separator: "/")
         let others = try chainPaths().map { $0.joined(separator: "/") }.filter { $0 != chain }.sorted()
-        let own = """
-            SELECT b.id AS id, b.cid AS cid FROM accepted_blocks a JOIN blocks b ON b.id = a.block_id
-            WHERE a.chain_path = ?1 AND NOT EXISTS (
-                SELECT 1 FROM accepted_blocks o
-                WHERE o.chain_path IN (\(others.indices.map { "?\($0 + 2)" }.joined(separator: ", ")))
-                  AND o.block_id = a.block_id
-            )
-            """
-        return (own, [.text(chain)] + others.map { .text($0) })
-    }
-
-    /// Drops what this store keeps for the chain at `path`, in one
-    /// transaction: its facts, block index, cursors,
-    /// state and child proofs, and the header records (`ownBlocks`)
-    /// and proof entries no other chain's rows name. Child indexes stay: a
-    /// leaf chain's blocks carry no child, and all such blocks, on any
-    /// chain, share one child index; telling which of a parent chain's
-    /// another header still names takes a pass over every header. Returns
-    /// how many blocks' header records went.
-    package func forget(_ path: ChainPath) throws -> Int {
-        let chain = path.joined(separator: "/")
-        let (own, params) = try ownBlocksQuery(path)
         return try database.transaction {
-            let blocks = try database.execute("DELETE FROM headers WHERE id IN (SELECT id FROM (\(own)))", params: params)
-            try database.execute("DELETE FROM blocks WHERE id IN (SELECT id FROM (\(own)))", params: params)
+            try database.execute(
+                "INSERT OR IGNORE INTO core_meta (key, value) VALUES (?1, '')", params: [.text("forget " + chain)]
+            )
+            // A batch of one chain's rows of `table`, by its index: those up
+            // to the batch's last key, or all when fewer are left. As SQL,
+            // `name` naming the table, and its parameters.
+            func batchOf(
+                _ table: String, _ chainColumn: String, _ key: String, as name: String? = nil
+            ) throws -> (String, [NodeSQLiteValue]) {
+                let name = name ?? table
+                let last = try database.query(
+                    "SELECT \(key) AS key FROM \(table) WHERE \(chainColumn) = ?1 ORDER BY \(key) LIMIT 1 OFFSET ?2",
+                    params: [.text(chain), .int(batch - 1)]
+                ).first?["key"]
+                // ?2 named either way: the parameters after it keep their place.
+                guard let last else { return ("\(name).\(chainColumn) = ?1 AND ?2 IS NULL", [.text(chain), .null]) }
+                return ("\(name).\(chainColumn) = ?1 AND \(name).\(key) <= ?2", [.text(chain), last])
+            }
+            let (blockBatch, blockParams) = try batchOf("accepted_blocks", "chain_path", "block_id", as: "a")
+            let own = """
+                SELECT a.block_id FROM accepted_blocks a
+                WHERE \(blockBatch) AND NOT EXISTS (
+                    SELECT 1 FROM accepted_blocks o
+                    WHERE o.chain_path IN (\(others.indices.map { "?\($0 + 3)" }.joined(separator: ", ")))
+                      AND o.block_id = a.block_id
+                )
+                """
+            let params = blockParams + others.map { .text($0) }
+            let blocks = try database.execute("DELETE FROM headers WHERE id IN (\(own))", params: params)
+            try database.execute("DELETE FROM blocks WHERE id IN (\(own))", params: params)
+            var dropped = 0
+            for (table, chainColumn, key) in [
+                ("accepted_blocks", "chain_path", "block_id"), ("admission_facts", "chain_path", "seq"),
+                ("state_nodes", "chain", "path"), ("state_recent", "chain", "cid"),
+            ] {
+                let (rows, values) = try batchOf(table, chainColumn, key)
+                dropped += try database.execute("DELETE FROM \(table) WHERE \(rows)", params: values)
+            }
+            guard dropped == 0 else { return (blocks, false) }
             var named: Set<String> = []
             for row in try database.rows(
                 from: "child_proofs", "SELECT entries FROM child_proofs WHERE chain = ?1", params: [.text(chain)]
@@ -336,11 +373,10 @@ extension NodeStore {
                     try database.execute("DELETE FROM proof_entries WHERE cid = ?1", params: [.text(cid)])
                 }
             }
-            for table in ["admission_facts", "accepted_blocks", "stream_cursors"] {
-                try database.execute("DELETE FROM \(table) WHERE chain_path = ?1", params: [.text(chain)])
-            }
-            try Self.dropState(at: chain, in: database)
-            return blocks
+            try database.execute("DELETE FROM stream_cursors WHERE chain_path = ?1", params: [.text(chain)])
+            try database.execute("DELETE FROM state_tips WHERE chain = ?1", params: [.text(chain)])
+            try database.execute("DELETE FROM core_meta WHERE key = ?1", params: [.text("forget " + chain)])
+            return (blocks, true)
         }
     }
 }
