@@ -28,7 +28,7 @@ final class FactStoreRestoreTests: XCTestCase {
             var proofs: [ChainPath: [StoredProof]] = [:]
             var staged: [ChainPath: Int] = [LevelWorld.nexus: world.rootBootstrap.facts.facts.count]
             for grind in world.grinds {
-                for batch in try await run(&host, .mined(grind.mined), world) {
+                for batch in try await Self.run(&host, .mined(grind.mined), world) {
                     try await store.stageNodeFacts(batch.levels.map { level in
                         NodeFactBatch(
                             path: level.path, facts: level.batch.facts, headers: level.batch.headers,
@@ -91,7 +91,7 @@ final class FactStoreRestoreTests: XCTestCase {
 
     /// Step `event` and everything it leads to: bodies are all held, and
     /// every connect runs. Returns the batches the steps persisted, in order.
-    private func run(_ host: inout NodeCore, _ event: NodeEvent, _ world: LevelWorld) async throws -> [NodeBatch] {
+    static func run(_ host: inout NodeCore, _ event: NodeEvent, _ world: LevelWorld) async throws -> [NodeBatch] {
         var persisted: [NodeBatch] = []
         var queue = [event]
         while !queue.isEmpty {

@@ -323,6 +323,10 @@ final class HostChainsRuntimeTests: XCTestCase {
     private func assertLetGo(
         _ app: some ApplicationProtocol, dropped: String, pinned: String, sibling: String
     ) async throws {
+        // The chain's data goes off the loop, after the change returns.
+        try await eventually("a block of a chain not hosted is not served") {
+            (try? await app.test(.router) { client in try await Self.volumeStatus(client, dropped) }) == .notFound
+        }
         try await app.test(.router) { client in
             let gone = try await Self.volumeStatus(client, dropped)
             XCTAssertEqual(gone, .notFound, "a block of a chain not hosted is not served")
