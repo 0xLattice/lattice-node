@@ -34,7 +34,7 @@ extension NodeRuntime.Loop {
             outputs[path] = nil
             readModel.drop(path)
             maintenance.drop(path)
-            connectedHosts.keys[path] = nil
+            sessions.drop(path)
         }
         // A stopped level's body fetches would run on though nobody
         // wants them: no `cancelBody` comes from a level that is gone. Its RPCs would
@@ -111,9 +111,8 @@ extension NodeRuntime.Loop {
         // Open sessions learn what is hosted now from a hello sent again,
         // where they said they take one.
         if hosted.value != hostedBefore, let hello = helloPayload() {
-            for session in sessions.values.sorted(by: { $0.id < $1.id })
-            where session.ready && session.capabilities.contains(ChainHandshake.helloUpdates) {
-                sessions[session.peer.key.hex]?.sentHello = hello
+            for session in sessions.ready where session.capabilities.contains(ChainHandshake.helloUpdates) {
+                sessions.sent(hello, to: session.peer.key.hex)
                 await outbox.send(to: session.peer, topic: OverlayTopic.overlayHello, payload: hello)
             }
         }

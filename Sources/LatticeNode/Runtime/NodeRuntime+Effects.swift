@@ -75,11 +75,10 @@ extension NodeRuntime.Loop {
         case .level(let path, let effect):
             return await execute(effect, at: path)
         case .disconnect(let peer, let reason):
-            guard let session = session(peer) else { break }
-            sessions[peer.key] = nil
+            guard let session = sessions.ready(peer) else { break }
             // No `.disconnected` follows for a session already gone: it
-            // is no longer a connected host, so its reconnect wakes.
-            for path in connectedHosts.keys.keys { connectedHosts.keys[path]?.remove(peer.key) }
+            // is no longer a met host, so its reconnect wakes.
+            sessionsChanged(sessions.close(peer.key))
             switch SessionClose(reason) {
             case .recycle:
                 _ = await ivy.recycleSession(ifCurrent: session.peer)
@@ -114,11 +113,11 @@ extension NodeRuntime.Loop {
             refreshView([path])
             outputs[path]?.published.publish(snapshot)
         case .send(let peer, let message):
-            guard let session = session(peer), let frame = try? ChainSyncWire.encode(message, at: path) else { break }
+            guard let session = sessions.ready(peer), let frame = try? ChainSyncWire.encode(message, at: path) else { break }
             SyncTrace.log(chain: path, "sent \(ChainSyncWire.traceLabel(message))")
             await outbox.send(to: session.peer, topic: frame.topic, payload: frame.payload)
         case .serveHeaders(let peer, let token, let requestID, let blockCIDs, let hasMore):
-            guard let session = session(peer) else { break }
+            guard let session = sessions.ready(peer) else { break }
             let (storage, outbox, inputs, config, failStop) = (storage, outbox, inputs, core.config, failStop)
             NodeRuntime.spawn {
                 // Built up to a page, or for as long as the serving
@@ -172,7 +171,7 @@ extension NodeRuntime.Loop {
                 inputs.yield(.event(.level(path, .headersServed(peer, token: token))))
             }
         case .fetchByCID(let peer, let cid):
-            guard let session = session(peer) else { break }
+            guard let session = sessions.ready(peer) else { break }
             let (storage, ivy, inputs) = (storage, ivy, inputs)
             NodeRuntime.spawn {
                 let bytes: Data?
@@ -235,8 +234,7 @@ extension NodeRuntime.Loop {
             // session hosts Nexus.
             let hosts = ChainHosts.of(path, nexusGenesisCID: configuration.nexusGenesisCID)
             let hosting = Set(await remote.peerCapabilities.sessions(hosting: hosts, ivy: ivy).map(\.sessionID))
-            for session in sessions.values.sorted(by: { $0.id < $1.id })
-            where session.ready && hosting.contains(session.peer.sessionID) {
+            for session in sessions.ready where hosting.contains(session.peer.sessionID) {
                 await outbox.send(
                     to: session.peer, topic: OverlayTopic.transactionAvailable, payload: payload
                 )

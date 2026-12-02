@@ -1,6 +1,6 @@
 # The runtime
 
-> **Status:** Current description, with one planned change, marked.
+> **Status:** Current description.
 > **Purpose:** What `NodeRuntime` is made of: what each part owns, what the
 > loop may do, and how work leaves the loop and comes back. The loop's
 > contract and every task's supersession rule are in
@@ -15,7 +15,8 @@ The runtime runs what it decides. It is one task, the loop
 
 | Part | Owns | Runs |
 |---|---|---|
-| Loop | The core; the overlay sessions and the peers each chain has; RPCs waiting on an answer; the operator's `.host`s; the wake timer | Each input: steps the core, then each effect, in order |
+| Loop | The core; RPCs waiting on an answer; the operator's `.host`s; the wake timer | Each input: steps the core, then each effect, in order |
+| `Sessions` | The overlay sessions, one per peer key, their hellos, and the hosts each level has met; publishes what the ready sessions advertised (`PeerCapabilities`) | Nothing: the loop opens, updates and closes them |
 | `JobPool` | The worker queues and running jobs | Connects, proof derivations, mining jobs, reads, on workers |
 | `BodyFetches` | Each body being fetched, its wait, each level's window | A task per body |
 | `TransactionFetches` | Announced transactions being fetched | A task per announcement |
@@ -26,7 +27,11 @@ The runtime runs what it decides. It is one task, the loop
 
 A part never calls another. What one needs of another, the loop reads and
 passes in (`BodyFetches.waiting(at:level:tip:)` reads the core's level, for
-instance). That is what keeps them orthogonal: each can be read, changed and
+instance). When a change to one part calls for work in another, the part
+returns what changed and the loop dispatches it: `Sessions` returns a
+`Change` (one more session ready, the last one gone), and the loop starts a
+maintenance pass and retries failed fills, or has maintenance announce
+again. That is what keeps them orthogonal: each can be read, changed and
 tested knowing only its own state and its inputs.
 
 ## What the loop does
@@ -72,19 +77,12 @@ loop.
 | `NodeRuntime.swift` | Starting, booting and stopping; the inputs |
 | `NodeRuntime+Loop.swift` | The loop's state and dispatch, and the read views |
 | `NodeRuntime+Effects.swift` | A step and its effects |
-| `NodeRuntime+Sessions.swift` | Overlay sessions: connects, hellos, which peers host what |
+| `NodeRuntime+Sessions.swift` | Overlay events into steps: connects, hellos, disconnects, messages in, and what a change to the ready sessions starts |
 | `NodeRuntime+Hosting.swift` | The operator's `.host`: levels stopped and started while running |
 | `NodeRuntime+Jobs.swift`, `NodeRuntime+Mining.swift` | What runs on workers |
 | `NodeRuntime+API.swift` | The node's API: each call is an input, or a read of what the loop published |
 | `NodeRuntime+Ivy.swift` | The overlay's delegate: messages in, as inputs |
-| `JobPool`, `BodyFetches`, `TransactionFetches`, `Retention`, `ReadModel`, `Maintenance` | One part each |
-
-> **Planned.** The overlay sessions become a part of their own, owning the
-> sessions, their hellos and the peers each chain has. They are the loop's
-> largest state today, and a change to them (`didSet`) also starts
-> maintenance and state fills. That coupling has to become an explicit call
-> before the state can move; doing both at once would hide a behaviour
-> change inside a move.
+| `JobPool`, `BodyFetches`, `TransactionFetches`, `Retention`, `ReadModel`, `Maintenance`, `Sessions` | One part each |
 
 ## Decisions
 
@@ -101,6 +99,15 @@ loop.
   makes a published tip durable. Moving it off the loop would need a
   second ordering mechanism for what is published, for a wait that is
   already bounded by the step.
+- **A part reports a change; it does not react to it elsewhere.** The
+  sessions were a dictionary whose `didSet` published capabilities,
+  started maintenance and retried fills on every write, a hello's resend
+  included, so what a line triggered could not be read from the line.
+  `Sessions` now returns a `Change` from each write and the loop calls
+  `sessionsChanged`. One trigger narrowed: maintenance's "every session
+  gone" reset ran on any write while no session was ready, and now runs
+  when the last ready session goes. Nothing is announced while none is
+  ready, so the extra resets were no-ops.
 - **A `.host` is answered late, not early.** The operator's call returns
   once the levels it starts have started, as before. Returning early would
   make "hosted" mean "will be hosted", and every caller would have to poll.
