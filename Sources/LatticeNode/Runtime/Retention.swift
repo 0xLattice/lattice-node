@@ -1,3 +1,5 @@
+import Lattice
+import LatticeNodeAPI
 import LatticeNodeCore
 import LatticeNodeNet
 import LatticeNodeStore
@@ -10,6 +12,11 @@ extension NodeRuntime {
     /// this node lacks is filled from peers off the loop, one chain at a
     /// time (`fillState`). The store holds what is kept; this holds only
     /// where the loop last left each chain. Only the loop touches it.
+    ///
+    /// It also runs the changes to the set of chains the store holds, off
+    /// the loop and one at a time: a release of the chains no longer hosted
+    /// (`release`) and the reads of the levels that start (`prepare`). Each
+    /// ends with an input that carries its number.
     struct Retention: Sendable {
         let storage: NodeStorage
         let state: StateBackend
@@ -39,13 +46,17 @@ extension NodeRuntime {
         /// Chains left the configuration: their data is let go of once no
         /// running job is of a chain not configured.
         var releasing = false
-        /// The release running off the loop, at most one: dropping a large
-        /// chain's rows takes minutes on a slow volume, a batch a
-        /// transaction, and the steps of the chains still hosted go on
-        /// between them. It ends with `.released` and its number: one
-        /// awaited before (`clear`) is not the one running.
-        var releaseTask: Task<Void, Never>?
-        var releases: UInt64 = 0
+        /// The last change to the set of chains the store holds, a release
+        /// or a start's reads, running off the loop; each starts when the
+        /// one before it ends, as opening a chain's store and removing one
+        /// do not mix. Dropping a large chain's rows takes minutes on a slow
+        /// volume, a batch a transaction, and the steps of the chains still
+        /// hosted go on meanwhile. Its number is the one its input carries.
+        var storeTask: Task<Void, Never>?
+        var storeChanges: UInt64 = 0
+        /// Fills of chains no longer hosted, cancelled: the next store
+        /// change waits for them, so none writes after its chain is let go.
+        var stoppedFills: [Task<Void, Never>] = []
 
         init(storage: NodeStorage, state: StateBackend, remote: IvyRootContentSource, inputs: Inputs, configured: Set<ChainPath>) {
             self.storage = storage
@@ -64,32 +75,46 @@ extension NodeRuntime {
 
         /// Lets go of the chains the configuration no longer hosts, off the
         /// loop, unless a job of theirs still runs (they store what they
-        /// execute) or a release already does (this one starts when it
+        /// execute) or a store change already does (this one starts when it
         /// ends).
         mutating func release(jobsRunning: Bool) {
-            guard releasing, !jobsRunning, releaseTask == nil else { return }
+            guard releasing, !jobsRunning, storeTask == nil else { return }
             releasing = false
-            releases += 1
-            let (storage, inputs, configured, id) = (storage, inputs, configured, releases)
-            releaseTask = Task {
+            let (storage, configured) = (storage, configured)
+            changeStore { id in
                 await storage.letGoOfChains(except: configured)
-                inputs.yield(.released(id))
+                return .released(id)
             }
         }
 
-        /// The release numbered `id` ended.
-        mutating func released(_ id: UInt64) {
-            if id == releases { releaseTask = nil }
+        /// The levels `starting` start, parent first: off the loop, after
+        /// the store change before them, as one may be letting go of their
+        /// chain, each is read as a start reads it, what a release cut short
+        /// left of it let go of first (`NodeStorage.startingLevels`). Ends
+        /// with `.prepared`.
+        mutating func prepare(_ starting: [ChainPath], operatorSpecs: [ChainPath: ChainSpec]) {
+            let storage = storage
+            changeStore { id in
+                .prepared(id, await storage.startingLevels(starting, operatorSpecs: operatorSpecs))
+            }
         }
 
-        /// Before levels start: the running release ends first, as it may
-        /// be letting go of one of them; then what a release cut short left
-        /// of one is let go of (`NodeStorage.finishReleases`). Returns those
-        /// whose release did not finish: they cannot start.
-        mutating func clear(for starting: Set<ChainPath>) async throws -> Set<ChainPath> {
-            await releaseTask?.value
-            releaseTask = nil
-            return try await storage.finishReleases(of: starting)
+        /// `change` off the loop, once the store change before it and every
+        /// stopped fill end.
+        private mutating func changeStore(_ change: @escaping @Sendable (UInt64) async -> Input) {
+            storeChanges += 1
+            let (inputs, id, before, fills) = (inputs, storeChanges, storeTask, stoppedFills)
+            stoppedFills = []
+            storeTask = Task {
+                await before?.value
+                for fill in fills { await fill.value }
+                inputs.yield(await change(id))
+            }
+        }
+
+        /// The store change numbered `id` ended.
+        mutating func changed(_ id: UInt64) {
+            if id == storeChanges { storeTask = nil }
         }
 
         /// A start, before any step: what a run before left is let go of,
@@ -137,14 +162,13 @@ extension NodeRuntime {
 
         /// A level the operator no longer hosts. What it kept goes with its
         /// chain's data, once no job of it runs (`release`); a fill of its
-        /// state stops.
-        mutating func unhost(_ path: ChainPath) async {
+        /// state stops, and the next store change waits for it.
+        mutating func unhost(_ path: ChainPath) {
             stateTips[path] = nil
             waiting.remove(path)
-            // None writes after the chain's data is let go of.
             if let fill = fills.removeValue(forKey: path) {
                 fill.cancel()
-                await fill.value
+                stoppedFills.append(fill)
             }
         }
 
@@ -199,11 +223,13 @@ extension NodeRuntime {
 
         mutating func stop() async {
             for task in fills.values { task.cancel() }
-            releaseTask?.cancel()
+            storeTask?.cancel()
             for task in fills.values { await task.value }
-            await releaseTask?.value
+            for task in stoppedFills { await task.value }
+            await storeTask?.value
             fills = [:]
-            releaseTask = nil
+            stoppedFills = []
+            storeTask = nil
         }
 
         /// The bodies of the blocks this step found invalid go. Then the
@@ -244,5 +270,52 @@ extension NodeRuntime {
                 SyncTrace.log(chain: tips.keys.first ?? [], "state rows not moved: \(error)")
             }
         }
+    }
+}
+
+/// A level that starts while the node runs, as boot reads it: its journal,
+/// its cursors and the operator's own pooled transactions for it.
+struct StartingLevel: Sendable {
+    let path: ChainPath
+    let facts: StoredFacts
+    let specs: [ChainSpec]
+    let cursors: [String: StreamCursor]
+    let transactions: [DurableLocalTransaction]
+}
+
+extension NodeStorage {
+    /// The levels `paths` names, parent first, each read for its start or
+    /// the error why it cannot: what a release cut short left of one is let
+    /// go of first (`finishReleases`), and one whose release does not
+    /// finish, or under such a one, does not start.
+    nonisolated func startingLevels(
+        _ paths: [ChainPath], operatorSpecs: [ChainPath: ChainSpec]
+    ) async -> [Result<StartingLevel, any Error>] {
+        let unfinished: Set<ChainPath>
+        let transactions: [DurableLocalTransaction]
+        do {
+            unfinished = try await finishReleases(of: Set(paths))
+            transactions = try await localTransactions()
+        } catch {
+            return paths.map { _ in .failure(error) }
+        }
+        var levels: [Result<StartingLevel, any Error>] = []
+        for path in paths {
+            do {
+                if let cut = unfinished.first(where: { path.starts(with: $0) }) {
+                    throw NodeStorageError.releaseUnfinished(cut)
+                }
+                try stores.open(at: path)
+                let journal = try await journal(at: path, operatorSpecs: operatorSpecs)
+                levels.append(.success(StartingLevel(
+                    path: path, facts: journal.facts, specs: journal.specs,
+                    cursors: try await chainCursors(at: path),
+                    transactions: transactions.filter { $0.transaction.body.node?.chainPath == path }
+                )))
+            } catch {
+                levels.append(.failure(error))
+            }
+        }
+        return levels
     }
 }
