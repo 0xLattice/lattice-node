@@ -20,6 +20,7 @@ How a part of the node works now, and why it has that shape.
 | [Consensus and fork-choice ownership](consensus-fork-choice.md) | The line between Lattice's rules and the node's operation, and what a fresh node must trust to sync. |
 | [Proof-derived child work](proof-derived-work.md) | How a child block's work and parent state are checked, top-down weighing, and derived grinds. |
 | [Composable hosted-tree capabilities](modular-import-pipeline.md) | The six capabilities block and transaction intake is composed of, and their boundaries. |
+| [The runtime](runtime.md) | What `NodeRuntime` is made of: what each part owns, what the loop may do, and how work leaves the loop and comes back. |
 | [Body acquisition](block-fetching.md) | From a weighed header to an executed block: which bodies, from whom, and how the node waits. |
 | [Mining role boundaries](mining-role-boundaries.md) | The contract between node, coordinator and nonce-search workers. |
 | [Bitcoin-anchored genesis](bitcoin-anchored-genesis.md) | Where the Nexus genesis is committed on Bitcoin, and how to verify it. |
