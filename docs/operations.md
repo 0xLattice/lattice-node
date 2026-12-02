@@ -231,6 +231,10 @@ Notes for specific upgrades:
   block of many stale children (testnet has one with 973), 6.0.0 spends
   each step ordering them, and on a one-core host never catches up.
   6.0.1 reads the same store.
+- **6.0.2.** Reads the same store as 6.0.0. A chain dropped from the
+  configuration is deleted in the background, so the other chains keep
+  syncing; before, each dropped chain stopped all sync for minutes. A node
+  whose deletion a stop or crash cut short finishes it at the next start.
 - **Per-chain `peers`.** Releases before chains had their own peer lists
   read `peers` only as an array and refuse the keyed form. Before going back
   to one, rewrite `peers` as Nexus's array.
