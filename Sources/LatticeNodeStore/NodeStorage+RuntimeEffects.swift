@@ -15,6 +15,22 @@ extension NodeStorage {
         try await store.storedFacts(at: path)
     }
 
+    /// One level's facts with the spec each genesis among them names, as a
+    /// start reads them. `operatorSpecs` as for `chainGenesisSpec`.
+    package nonisolated func journal(
+        at path: ChainPath, operatorSpecs: [ChainPath: ChainSpec]? = nil
+    ) async throws -> (facts: StoredFacts, specs: [ChainSpec]) {
+        let facts = try await nodeFacts(at: path)
+        var specs: [ChainSpec] = []
+        for case .block(let block) in facts.facts where block.parentBlockHash == nil {
+            guard let spec = try await chainGenesisSpec(block.blockHash, operatorSpecs: operatorSpecs) else {
+                throw NodeStorageError.missingMaterializedVolume(block.blockHash)
+            }
+            specs.append(spec)
+        }
+        return (facts, specs)
+    }
+
     /// Policy modules an operator supplies while the node runs, stored as
     /// at start, with the root chain's constants, so a genesis that names
     /// one can be stored.

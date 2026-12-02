@@ -149,6 +149,8 @@ public final class NodeRuntime: Sendable {
         case stateFilled(ChainPath, ok: Bool)
         /// A release of the chains not hosted ended (`Retention.release`).
         case released(UInt64)
+        /// The levels a `.host` starts were read (`Retention.prepare`).
+        case prepared(UInt64, [Result<StartingLevel, any Error>])
         /// A job's read of the live levels (`LiveLevels`).
         case read(@Sendable ([ChainPath: ChainCore]?) -> Void)
         case stop
@@ -344,16 +346,9 @@ public final class NodeRuntime: Sendable {
         ) { path in
             logRestored()
             started = .now
-            let facts = try await storage.nodeFacts(at: path)
-            var specs: [ChainSpec] = []
-            for case .block(let block) in facts.facts where block.parentBlockHash == nil {
-                guard let spec = try await storage.chainGenesisSpec(block.blockHash) else {
-                    throw NodeStorageError.missingMaterializedVolume(block.blockHash)
-                }
-                specs.append(spec)
-            }
-            level = (path, Int(facts.batches), facts.facts.count, started.duration(to: .now), .now)
-            return (facts, specs)
+            let journal = try await storage.journal(at: path)
+            level = (path, Int(journal.facts.batches), journal.facts.facts.count, started.duration(to: .now), .now)
+            return journal
         }
         logRestored()
         return core

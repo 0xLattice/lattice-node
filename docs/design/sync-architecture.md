@@ -104,14 +104,11 @@ the runtime to them:
 1. **The core performs no I/O.** It returns effects; the loop runs them.
 2. **The loop never waits for the network or for long computation.** That
    work runs as a job on the worker pool or as a task, and its result comes
-   back as an input. Two exceptions: when a chain stops being hosted, and
-   when the node stops, the loop cancels that chain's count repair and
-   waits for it to end, so no repair writes after its chain's counts are
-   dropped; a state sync or heal deep in a network read keeps the loop until
-   its fetch notices the cancellation. And before a level starts while
-   chains no longer hosted are being deleted, the loop waits for that
-   deletion to end, as it may be deleting the level's own chain; it runs
-   off the loop otherwise.
+   back as an input. Reading a level's journal when the operator hosts it
+   is such a task (`Retention.prepare`), as is the release of a chain no
+   longer hosted; the operator's next change of hosted chains waits for it,
+   not the loop. The one exception is the node's stop, which waits for every
+   task.
 3. **The loop never waits on something only the loop can finish.** A job or
    an RPC handler that needs live state sends the loop an input
    (`LiveLevels`) and waits; the loop never waits on a job.
@@ -144,8 +141,8 @@ the runtime to them:
 | Template build | the answered queue | never: it is answered on any tip, and the miner asks again on a new digest |
 | Returned transactions after a reorganisation | the rest queue | never: they go back to the pool, which judges them on its tip |
 | Body fetches | a task per body | cancelled when the body leaves its level's window (`cancelBody`), and when the level is no longer hosted |
-| Count repairs (check, heal, state sync) | a task, one per chain at a time | cancelled when the chain is no longer hosted; a result whose id is not the one running is dropped |
-| Release of the chains no longer hosted | a task (`Retention.release`), one at a time, a batch of a chain's rows a transaction | cancelled when the node stops (the next start finishes it); awaited before a level starts (`Retention.clear`), which may be one it is letting go of |
+| State fills (a chain's rows short of a node this node lacks) | a task, one per chain at a time (`Retention.behind`) | cancelled when the chain is no longer hosted, and waited for by the next store change, so none writes after its chain is let go of |
+| Store changes: the release of the chains no longer hosted, and the reads of the levels a `.host` starts | a task (`Retention.changeStore`), each after the one before, a release a batch of a chain's rows a transaction | a release is cancelled when the node stops (the next start finishes it); a `.host` waits for its reads, and the next `.host` for it |
 | Maintenance passes | a task (`NodeRuntime.spawn`), one at a time | never: one asked for meanwhile runs next, once |
 | Maintenance cadence | one task for the runtime's life | cancelled first when the node stops |
 | Transaction fetches | a task per announcement (`spawn`), at most 64 | never: bounded by the cap and the fetch's timeout; a fetched one already pooled is refused by the pool |

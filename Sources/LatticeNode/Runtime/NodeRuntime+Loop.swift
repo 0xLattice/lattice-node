@@ -17,9 +17,7 @@ extension NodeRuntime {
     ///
     /// Its contract (docs/design/sync-architecture.md, "The loop's
     /// contract"): the core performs no I/O; the loop never waits for the
-    /// network or long computation (but for a dropped chain's count repair,
-    /// which it cancels and waits out so it writes nothing after, and a
-    /// running release before a level starts), nor on
+    /// network or long computation, nor on
     /// anything only the loop can finish; only the loop changes the core, by stepping it; a step's
     /// writes complete before what they make true is published (persist,
     /// then publish, then the rest); and every job and task has a rule for
@@ -77,6 +75,9 @@ extension NodeRuntime {
         /// it mines is counted stale (`MiningMetrics`), a refused one not.
         var staleWork: Set<UInt64> = []
         var wake: (time: Int64, task: Task<Void, Never>)?
+        /// The operator's `.host`s, in order: the first waits for its
+        /// starting levels' reads (`Retention.prepare`), the rest for it.
+        var hosting: [(next: NodeConfiguration, reply: CheckedContinuation<Void, any Error>)] = []
 
         // The components each effect and result is dispatched to. Each owns
         // its own state; what one needs of another the loop reads and passes
@@ -266,9 +267,12 @@ extension NodeRuntime {
                 refreshView(path)
                 return true
             case .released(let id):
-                retention.released(id)
+                retention.changed(id)
                 releaseWhenIdle()
                 return true
+            case .prepared(let id, let levels):
+                retention.changed(id)
+                return await started(levels)
             case .stateFilled(let path, let ok):
                 retention.filled(path, ok: ok)
                 await retention.settleState(core.levels)
@@ -277,15 +281,8 @@ extension NodeRuntime {
                 read(core.levels)
                 return true
             case .host(let next, let reply):
-                do {
-                    try await host(next)
-                    reply.resume()
-                } catch {
-                    reply.resume(throwing: error)
-                    // A step that ended the loop.
-                    if case NodeRuntimeError.stopped = error { return false }
-                }
-                return true
+                hosting.append((next, reply))
+                return hosting.count == 1 ? await host() : true
             case .maintenanceFinished:
                 if maintenance.finished() { startNetworkMaintenance() }
                 return true
@@ -301,44 +298,27 @@ extension NodeRuntime {
             ).encode()
         }
 
-        /// Host the children `next` lists, and only those: a level no longer
-        /// listed stops with every level below it, and a newly listed one
-        /// starts, parent first, as it would at boot. What a chain no longer
-        /// configured stored is let go of off the loop once its level's
-        /// running jobs end; listing it again waits for that release, then
-        /// syncs it from peers. A level that cannot start
-        /// is left out, and the error says why; its data stays, as it is
-        /// still configured.
-        mutating func host(_ next: NodeConfiguration) async throws {
-            try await storage.storePolicyModules(next.policyModules)
+        /// Host the children the first `.host` lists, and only those: a
+        /// level no longer listed stops with every level below it, and a
+        /// newly listed one starts, parent first, as it would at boot, once
+        /// its journal is read off the loop (`Retention.prepare`, then
+        /// `started`). What a chain no longer configured stored is let go
+        /// of off the loop once its level's running jobs end; listing it
+        /// again waits for that release, then syncs it from peers. A level
+        /// that cannot start is left out, and the error says why; its data
+        /// stays, as it is still configured. False when a step fail-stopped.
+        mutating func host() async -> Bool {
+            guard let next = hosting.first?.next else { return true }
+            do {
+                try await storage.storePolicyModules(next.policyModules)
+            } catch {
+                return await answerHost(error)
+            }
             let listed = Set(next.hostedChildren)
             retention.configure(listed.union([core.rootPath]))
             for path in core.ordered where path != core.rootPath && !listed.contains(path) {
-                guard await step(.unhost(path)) else { throw NodeRuntimeError.stopped }
-                await retention.unhost(path)
-            }
-            var failure: (any Error)?
-            let starting = Set(next.hostedChildren.filter { core.levels[$0] == nil })
-            var unfinished: Set<ChainPath> = []
-            if !starting.isEmpty {
-                do {
-                    unfinished = try await retention.clear(for: starting)
-                } catch {
-                    (unfinished, failure) = (starting, error)
-                }
-            }
-            for path in next.hostedChildren where core.levels[path] == nil {
-                do {
-                    // A level under one that cannot start does not either.
-                    if let cut = unfinished.first(where: { path.starts(with: $0) }) {
-                        throw NodeStorageError.releaseUnfinished(cut)
-                    }
-                    try await start(path, specs: next.childSpecs)
-                } catch NodeRuntimeError.stopped {
-                    throw NodeRuntimeError.stopped
-                } catch {
-                    failure = failure ?? error
-                }
+                guard await step(.unhost(path)) else { return await answerHost(NodeRuntimeError.stopped) }
+                retention.unhost(path)
             }
             for path in outputs.keys where core.levels[path] == nil {
                 outputs[path] = nil
@@ -360,14 +340,50 @@ extension NodeRuntime {
                 replies[id] = nil
                 entry.reply.resume(throwing: NodeRuntimeError.unknownChain)
             }
-            try configuration.host(
-                next.hostedChildren.filter { core.levels[$0] != nil },
-                childSpecs: next.childSpecs,
-                childPremineRecipients: next.childPremineRecipients,
-                childGenesisTransactions: next.childGenesisTransactions,
-                childSeedPeers: next.childSeedPeers.filter { core.levels[$0.key] != nil },
-                policyModules: next.policyModules
-            )
+            let starting = next.hostedChildren.filter { core.levels[$0] == nil }
+            guard starting.isEmpty else {
+                retention.prepare(starting, operatorSpecs: next.childSpecs)
+                return true
+            }
+            return await answerHost(await publishHosted(next))
+        }
+
+        /// The first `.host`'s starting levels were read: each starts over
+        /// what it journaled, as boot does, with the operator's own pooled
+        /// transactions for it.
+        mutating func started(_ levels: [Result<StartingLevel, any Error>]) async -> Bool {
+            guard let next = hosting.first?.next else { return true }
+            var failure: (any Error)?
+            for level in levels {
+                do {
+                    try await start(try level.get())
+                } catch NodeRuntimeError.stopped {
+                    return await answerHost(NodeRuntimeError.stopped)
+                } catch {
+                    failure = failure ?? error
+                }
+            }
+            releaseWhenIdle()
+            return await answerHost(await publishHosted(next, failure: failure))
+        }
+
+        /// What the node hosts now, once `next`'s levels stopped and
+        /// started: kept as its configuration, published to reads, and told
+        /// open sessions. Returns the first error of the `.host`, if any.
+        private mutating func publishHosted(_ next: NodeConfiguration, failure: (any Error)? = nil) async -> (any Error)? {
+            var failure = failure
+            do {
+                try configuration.host(
+                    next.hostedChildren.filter { core.levels[$0] != nil },
+                    childSpecs: next.childSpecs,
+                    childPremineRecipients: next.childPremineRecipients,
+                    childGenesisTransactions: next.childGenesisTransactions,
+                    childSeedPeers: next.childSeedPeers.filter { core.levels[$0.key] != nil },
+                    policyModules: next.policyModules
+                )
+            } catch {
+                failure = failure ?? error
+            }
             var reads: [ChainPath: ChainReads] = [:]
             for path in core.ordered where path != core.rootPath {
                 guard let output = outputs[path] else { continue }
@@ -392,7 +408,16 @@ extension NodeRuntime {
                 }
             }
             startNetworkMaintenance()
-            if let failure { throw failure }
+            return failure
+        }
+
+        /// Answers the first `.host` and begins the next. False when a step
+        /// fail-stopped: the loop ends.
+        private mutating func answerHost(_ failure: (any Error)?) async -> Bool {
+            let reply = hosting.removeFirst().reply
+            if let failure { reply.resume(throwing: failure) } else { reply.resume() }
+            if case NodeRuntimeError.stopped? = failure { return false }
+            return hosting.isEmpty ? true : await host()
         }
 
         /// Lets go of the chains the configuration no longer hosts, once
@@ -404,18 +429,9 @@ extension NodeRuntime {
 
         /// One child level started over what it journaled, as boot does,
         /// with the operator's own pooled transactions for it.
-        private mutating func start(_ path: ChainPath, specs operatorSpecs: [ChainPath: ChainSpec]) async throws {
-            try storage.stores.open(at: path)
-            let facts = try await storage.nodeFacts(at: path)
-            var specs: [ChainSpec] = []
-            for case .block(let block) in facts.facts where block.parentBlockHash == nil {
-                guard let spec = try await storage.chainGenesisSpec(block.blockHash, operatorSpecs: operatorSpecs) else {
-                    throw NodeStorageError.missingMaterializedVolume(block.blockHash)
-                }
-                specs.append(spec)
-            }
-            let cursors = try await storage.chainCursors(at: path)
-            guard await step(.host(path, facts: facts, specs: specs, cursors: cursors)) else {
+        private mutating func start(_ level: StartingLevel) async throws {
+            let path = level.path
+            guard await step(.host(path, facts: level.facts, specs: level.specs, cursors: level.cursors)) else {
                 throw NodeRuntimeError.stopped
             }
             // No copy of the level outlives this check: the steps below
@@ -423,8 +439,7 @@ extension NodeRuntime {
             guard core.levels[path] != nil else { throw NodeRuntimeError.unknownChain }
             outputs[path] = LevelOutput(published: PublishedValue(core.levels[path]?.snapshot), view: PublishedValue())
             await peerMemory?.track(path, now: NodeRuntime.now())
-            for item in try await storage.localTransactions()
-            where item.transaction.body.node?.chainPath == path {
+            for item in level.transactions {
                 guard await step(.level(path, .mining(.transactionReceived(
                     item.transaction, origin: .restored(addedAt: item.addedAt * 1_000)
                 )))) else { throw NodeRuntimeError.stopped }
@@ -498,6 +513,8 @@ extension NodeRuntime {
         mutating func cancelAll() {
             for entry in replies.values { entry.reply.resume(throwing: NodeRuntimeError.stopped) }
             replies.removeAll()
+            for entry in hosting { entry.reply.resume(throwing: NodeRuntimeError.stopped) }
+            hosting.removeAll()
             wake?.task.cancel()
             bodyFetches.cancelAll()
         }

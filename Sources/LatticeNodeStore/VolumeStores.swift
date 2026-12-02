@@ -38,10 +38,10 @@ package enum ReadScope: Hashable, Sendable {
 /// A chain's reads that asked every store probed each in turn and missed in
 /// all but one, which cost 17% more CPU with eight children.
 ///
-/// The set of stores changes one change at a time: at a start, on the loop
-/// when the operator's configuration hosts a chain, and in the release of
-/// the chains it dropped, which runs off the loop and which the loop waits
-/// for before it opens a store (`Retention.clear`); each change
+/// The set of stores changes one change at a time: at a start, and while
+/// the node runs in the reads of a level that starts and the release of
+/// the chains the operator dropped, each off the loop after the one before
+/// it (`Retention.changeStore`); each change
 /// publishes an immutable `Snapshot` (the stores, each scope's reading
 /// order, and its readers), which every read takes as it is
 /// (`PublishedValue`).
