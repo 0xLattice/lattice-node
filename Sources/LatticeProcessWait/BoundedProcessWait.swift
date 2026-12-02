@@ -143,23 +143,15 @@ public struct ProcessTeardownTarget: Sendable, Equatable {
 
 /// SIGTERM the captured target, escalating to SIGKILL after the grace.
 /// Returns immediately; the escalation runs detached.
-///
-/// `onSignalFailure` receives `errno` for any signal that FAILS. Discarding
-/// kill(2)'s return value is how a teardown that never happened reads as
-/// success -- the same silent-failure shape as an unreported degraded
-/// teardown, and the reason a signalling question took a day to answer.
-public func terminateProcessGroup(
-    _ target: ProcessTeardownTarget,
-    onSignalFailure: (@Sendable (Int32) -> Void)? = nil
-) {
+public func terminateProcessGroup(_ target: ProcessTeardownTarget) {
     let signalled = target.group.map { -$0 } ?? target.pid
-    if kill(signalled, SIGTERM) != 0 { onSignalFailure?(errno) }
+    kill(signalled, SIGTERM)
     Task.detached {
         try? await Task.sleep(for: terminationGrace)
         // Only escalate if something is still there -- the guard the
         // superseded MiningWorkerSubprocess had, and it costs nothing.
         guard kill(signalled, 0) == 0 else { return }
-        if kill(signalled, SIGKILL) != 0 { onSignalFailure?(errno) }
+        kill(signalled, SIGKILL)
     }
 }
 
@@ -187,8 +179,6 @@ public final class BoundedProcessWait: @unchecked Sendable {
     private let lock = NSLock()
     /// Captured at spawn, never re-derived. See ProcessTeardownTarget.
     private var teardown: ProcessTeardownTarget?
-    /// errno from the last teardown signal that failed, if any.
-    private var teardownSignalFailure: Int32?
     /// An unexpected error from the deadline task, if one ever occurs.
     private var timerFailure: String?
     private var waiters: [CheckedContinuation<ProcessWaitOutcome, Never>] = []
@@ -204,22 +194,6 @@ public final class BoundedProcessWait: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return teardown
-    }
-
-    /// errno from the last teardown signal that FAILED, or nil when every
-    /// signal succeeded. Surfaced for the same reason isTeardownDegraded is:
-    /// a kill(2) whose return value is discarded lets a teardown that never
-    /// happened read as a clean one.
-    public var lastTeardownSignalFailure: Int32? {
-        lock.lock()
-        defer { lock.unlock() }
-        return teardownSignalFailure
-    }
-
-    private func recordTeardownSignalFailure(_ code: Int32) {
-        lock.lock()
-        teardownSignalFailure = code
-        lock.unlock()
     }
 
     /// An unexpected error from the deadline task, or nil. `Task.sleep`
@@ -301,11 +275,7 @@ public final class BoundedProcessWait: @unchecked Sendable {
             // its real status and is never signalled.
             guard let self, self.settle(.deadlineExceeded) else { return }
             onDeadline?(pid)
-            // Strong capture: a dropped record must never read as
-            // "no failure occurred".
-            terminateProcessGroup(captured) { code in
-                self.recordTeardownSignalFailure(code)
-            }
+            terminateProcessGroup(captured)
         }
     }
 
@@ -325,9 +295,7 @@ public final class BoundedProcessWait: @unchecked Sendable {
             let captured = teardown
             lock.unlock()
             if let captured {
-                terminateProcessGroup(captured) { code in
-                    self.recordTeardownSignalFailure(code)
-                }
+                terminateProcessGroup(captured)
             }
             Task.detached { [weak self] in
                 try? await Task.sleep(for: cancelledWaitBound)
