@@ -4,9 +4,6 @@ How an exchange, custodian or wallet service runs a node, credits incoming
 Nexus and sends withdrawals. Everything here uses the node's own HTTP API;
 there is no separate wallet daemon.
 
-> **To be decided by the Lattice team before this page is published:** the
-> display unit ([Amounts](#amounts)), marked **TBD** below.
-
 ## At a glance
 
 | | Nexus |
@@ -16,7 +13,7 @@ there is no separate wallet daemon.
 | Account model | Accounts with balances and nonces, not UTXOs |
 | Signatures | Ed25519 |
 | Address | A CID (CIDv1, dag-cbor, sha2-256) of the account's public key |
-| Amounts | Integers; the protocol has no decimal places |
+| Amounts | Integers in NEX; the protocol has no decimal places |
 | Memo or tag field | None: give each customer their own address |
 | Finality | None in the protocol; probabilistic, by work |
 | Genesis | `bafyreiggtg4ezifboyekbf4gxst2jr3mpjqcxsbmopy7w6fp46g4ngpgxa`, committed on Bitcoin ([Bitcoin-anchored genesis](design/bitcoin-anchored-genesis.md)) |
@@ -54,12 +51,11 @@ the account.
 
 ## Amounts
 
-Every amount on the wire is a decimal string of an unsigned 64-bit integer in
-base units. Nexus's block reward starts at 1,048,576 base units.
+Every amount on the wire is a decimal string of an unsigned 64-bit integer.
 
-**Display unit: TBD.** The protocol defines no decimal places. The Lattice
-team will publish the unit tickers should use; until then, list amounts in
-base units.
+**The display unit is NEX.** One NEX is the protocol's base unit: there are
+no decimal places and no smaller unit, so an amount on the wire is already
+the amount to display. Nexus's block reward starts at 1,048,576 NEX.
 
 ## Crediting incoming coin
 
