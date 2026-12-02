@@ -28,11 +28,6 @@ public enum ChainCreation {
         }
     }
 
-    /// Whether `path` was created here (its spec is under `specs/`).
-    public static func isCreated(_ path: String, layout: HostLayout) -> Bool {
-        FileManager.default.fileExists(atPath: layout.childSpec(for: path).path)
-    }
-
     /// Checks `chain` and writes its files. False when it was created with
     /// exactly these already (nothing written); `Exists` when with others.
     @discardableResult

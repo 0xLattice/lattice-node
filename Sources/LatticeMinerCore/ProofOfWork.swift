@@ -20,25 +20,6 @@ public enum ProofOfWork {
         ContiguousArray(Block.makeProofOfWorkPreimagePrefix(block: block))
     }
 
-    public static func withNonce(_ block: Block, nonce: UInt64) -> Block {
-        Block(
-            version: block.version,
-            parent: block.parent,
-            transactions: block.transactions,
-            target: block.target,
-            nextTarget: block.nextTarget,
-            spec: block.spec,
-            parentState: block.parentState,
-            prevState: block.prevState,
-            postState: block.postState,
-            children: block.children,
-            height: block.height,
-            timestamp: block.timestamp,
-            rewardRecipient: block.rewardRecipient,
-            nonce: nonce
-        )
-    }
-
     public static func midstate(for block: Block) -> SHA256 {
         midstate(prefixBytes: proofOfWorkHashPrefixBytes(block))
     }

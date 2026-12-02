@@ -33,15 +33,6 @@ package struct Row: Sendable {
         return value
     }
 
-    /// NULL reads as nil; text reads as its value; anything else is malformed.
-    package func optionalText(_ column: String) throws -> String? {
-        switch values[column] {
-        case .null?: return nil
-        case .text(let value)?: return value
-        default: throw malformed(column)
-        }
-    }
-
     /// Text that is a canonical CID.
     package func cid(_ column: String) throws -> String {
         let value = try text(column)

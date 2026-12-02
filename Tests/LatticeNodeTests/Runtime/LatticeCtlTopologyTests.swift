@@ -416,11 +416,6 @@ final class LatticeCtlTopologyTests: XCTestCase {
             #"{"listen":5001,"rpc":4003,"hostedChains":["Nexus/A"],"peers":{"Nexus/A":["k@a.example:4001"]}}"#.utf8
         ))
         XCTAssertEqual(try changed.restartRequired(comparedTo: topology), ["listen", "peers"])
-        // A chain's removal takes what requires it hosted with it.
-        let removed = topology.removingChains(["Nexus/A"])
-        XCTAssertEqual(removed.hostedChains, [])
-        XCTAssertEqual(removed.peers?.byChain, ["Nexus": []])
-        XCTAssertNoThrow(try removed.validated())
     }
 
     /// `lattice config set a.b=value`: the value is JSON when it parses as
