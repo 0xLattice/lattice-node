@@ -147,6 +147,8 @@ public final class NodeRuntime: Sendable {
         case reproject(ChainPath)
         /// A fill of a chain's state from peers ended (`Retention.behind`).
         case stateFilled(ChainPath, ok: Bool)
+        /// A release of the chains not hosted ended (`Retention.release`).
+        case released(UInt64)
         /// A job's read of the live levels (`LiveLevels`).
         case read(@Sendable ([ChainPath: ChainCore]?) -> Void)
         case stop
@@ -301,6 +303,11 @@ public final class NodeRuntime: Sendable {
         var coreConfig = coreConfig
         coreConfig.connectBatch = configuration.connectBatch
         let logID = try await storage.chainLogID() ?? UUID().uuidString.lowercased()
+        // A hosted chain's release a stop cut short ends before its level
+        // reads what is left of it.
+        if let path = try await storage.finishReleases(of: Set(configuration.hostedChildren)).first {
+            throw NodeStorageError.releaseUnfinished(path)
+        }
         var cursors: [ChainPath: [String: StreamCursor]] = [:]
         for path in [configuration.chainPath] + configuration.hostedChildren {
             cursors[path] = try await storage.chainCursors(at: path)

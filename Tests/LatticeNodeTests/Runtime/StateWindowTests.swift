@@ -742,9 +742,11 @@ final class StateWindowTests: XCTestCase {
         try await eventually("a chain no longer hosted keeps no store, and no rules") {
             storage.stores.opened(at: Self.alpha) == nil
         }
-        _ = try await storage.broker.sweep()
-        let kept = await storage.stores.anyChain.hasVolume(root: moduleCID)
-        XCTAssertFalse(kept, "its policy module goes")
+        // Its data goes off the loop, after its store.
+        try await eventually("its policy module goes") {
+            _ = try await storage.broker.sweep()
+            return await !storage.stores.anyChain.hasVolume(root: moduleCID)
+        }
         await runtime.stop()
     }
 

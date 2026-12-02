@@ -318,12 +318,4 @@ extension NodeStore {
             )
         }
     }
-
-    /// A chain no longer hosted: its state goes, inside the caller's
-    /// transaction.
-    static func dropState(at chain: String, in database: NodeSQLite) throws {
-        for table in stateTables {
-            try database.execute("DELETE FROM \(table) WHERE chain = ?1", params: [.text(chain)])
-        }
-    }
 }

@@ -208,8 +208,18 @@ final class RetentionCrashTests: XCTestCase {
         }
     }
 
-    private func crashWhileUnhosting(afterWrites writes: Int64) async throws {
-        let boundary = "letting Alpha go, \(writes) writes"
+    /// A release cut short after its first batch of a chain's rows (it
+    /// drops them a few at a time), and the next start hosts the chain
+    /// again: what the release left goes before its level starts, which
+    /// syncs it again from peers to the producer's tip.
+    func testAChainHostedAgainAfterItsReleaseWasCutShortSyncsAgain() async throws {
+        try await crashWhileUnhosting(afterWrites: nil)
+    }
+
+    /// With no `writes`, the release is cut short after its first batch of
+    /// Alpha's rows, two blocks', instead of by a crash.
+    private func crashWhileUnhosting(afterWrites writes: Int64?) async throws {
+        let boundary = writes.map { "letting Alpha go, \($0) writes" } ?? "Alpha's release cut short, hosted again"
         let producer = try node(keyByte: 0xc3, directory: directory(), peers: [], state: .all, bodies: .all, hosted: true)
         let producerStorage = try await NodeStorage.openWhenFree(configuration: producer.0)
         let producerRuntime = try await NodeRuntime.start(
@@ -247,18 +257,29 @@ final class RetentionCrashTests: XCTestCase {
             try await eventually("\(boundary): Alpha's state reaches its tip", passes: runtime, within: .seconds(60)) {
                 try await storage.statesHeld(at: Self.alpha, window: 2)?.tip == alphaTip
             }
-            Crash.after(writes, under: followerDirectory)
-            try await runtime.host([])
-            let file = followerDirectory.appendingPathComponent("volumes")
-                .appendingPathComponent(VolumeStores.fileName(Self.alpha))
-            // Its store goes first, then the crash stops the rest.
-            try await eventually("\(boundary): the crash comes while Alpha is let go") { Crash.came }
-            XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "\(boundary): its store went first")
-            let facts = try await storage.store.chainPaths()
-            XCTAssertTrue(facts.contains(Self.alpha), "\(boundary): its facts outlived the crash")
-            await runtime.stop()
+            if let writes {
+                Crash.after(writes, under: followerDirectory)
+                try await runtime.host([])
+                let file = followerDirectory.appendingPathComponent("volumes")
+                    .appendingPathComponent(VolumeStores.fileName(Self.alpha))
+                // Its store goes first, then the crash stops the rest.
+                try await eventually("\(boundary): the crash comes while Alpha is let go") { Crash.came }
+                XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "\(boundary): its store went first")
+                let facts = try await storage.store.chainPaths()
+                XCTAssertTrue(facts.contains(Self.alpha), "\(boundary): its facts outlived the crash")
+                await runtime.stop()
+            } else {
+                await runtime.stop()
+                let first = try await storage.store.forget(Self.alpha, batch: 2)
+                XCTAssertFalse(first.done, "\(boundary): Alpha holds more than one batch")
+            }
         }
         Crash.off()
+        guard writes != nil else {
+            try await hostAgain(followerDirectory, producer: producer, alphaTip: alphaTip)
+            await producerRuntime.stop()
+            return
+        }
 
         let alone = try node(keyByte: 0xc4, directory: followerDirectory, peers: [producer.2], state: .recent, bodies: .none)
         let storage = try await NodeStorage.openWhenFree(configuration: alone.0)
@@ -280,6 +301,22 @@ final class RetentionCrashTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "\(boundary): nor a file")
         await runtime.stop()
         await producerRuntime.stop()
+    }
+
+    /// A start hosting Alpha again, where the release left it: it syncs
+    /// again from the producer to its tip.
+    private func hostAgain(
+        _ directory: URL, producer: (NodeConfiguration, IvyConfig, PeerEndpoint), alphaTip: String
+    ) async throws {
+        let again = try node(keyByte: 0xc4, directory: directory, peers: [producer.2], state: .recent, bodies: .none, hosted: true)
+        let storage = try await NodeStorage.openWhenFree(configuration: again.0)
+        let runtime = try await NodeRuntime.start(storage: storage, configuration: again.0, overlay: again.1)
+        let forgetting = try await storage.store.forgetting()
+        XCTAssertFalse(forgetting.contains(Self.alpha), "the release finished before Alpha started")
+        try await eventually("Alpha syncs again to its tip", passes: runtime, within: .seconds(60)) {
+            try await storage.statesHeld(at: Self.alpha, window: 2)?.tip == alphaTip
+        }
+        await runtime.stop()
     }
 }
 

@@ -138,8 +138,13 @@ let go of is a line in the node's log.
 
 Hosting the chain again syncs it from peers like any new chain.
 
-Deleting holds the node briefly: about 0.45 s for a 10,000-block chain and
-4.5 s for a 100,000-block one.
+The node deletes in the background, about 1,000 blocks per transaction, so
+the chains it still hosts keep syncing. A large chain takes minutes on a
+slow volume: 300,000 blocks took 7 s on a laptop's SSD. A stop or a crash
+partway leaves the rest for the next start. If the chain is hosted again
+before then, the node finishes deleting it before syncing it again. When
+the chain is hosted again while the node is running, the change waits for
+the deletion to finish.
 
 ### Disk space
 
