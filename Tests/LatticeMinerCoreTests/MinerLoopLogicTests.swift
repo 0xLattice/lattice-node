@@ -195,7 +195,7 @@ final class MinerLoopLogicTests: XCTestCase {
             fetcher: fetcher
         )
 
-        let sealed = ProofOfWork.withNonce(block, nonce: 42)
+        let sealed = block.withNonce(42)
 
         XCTAssertEqual(sealed.nonce, 42)
         XCTAssertEqual(sealed.parent?.rawCID, block.parent?.rawCID)
@@ -217,7 +217,7 @@ final class MinerLoopLogicTests: XCTestCase {
         for nonce in [UInt64(0), 1, 42, .max] {
             XCTAssertEqual(
                 ProofOfWork.hash(midstate: midstate, nonce: nonce),
-                ProofOfWork.withNonce(block, nonce: nonce).proofOfWorkHash()
+                block.withNonce(nonce).proofOfWorkHash()
             )
         }
     }

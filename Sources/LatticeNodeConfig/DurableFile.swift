@@ -76,13 +76,6 @@ public func createDurably(_ data: Data, at url: URL) throws -> Bool {
     return true
 }
 
-/// Removes `url` only while it still holds exactly `expected`, so a caller
-/// never deletes a file someone else has since written there.
-public func removeIfUnchanged(_ url: URL, expected: Data) {
-    guard (try? Data(contentsOf: url)) == expected else { return }
-    try? FileManager.default.removeItem(at: url)
-}
-
 private func syncToDisk(_ path: String) throws {
     let descriptor = open(path, O_RDONLY)
     guard descriptor >= 0 else {

@@ -96,18 +96,6 @@ extension Topology {
         return result
     }
 
-    /// This configuration without `paths` and every entry keyed by one of
-    /// them that requires it hosted: its peers.
-    public func removingChains(_ paths: Set<String>) -> Topology {
-        var next = self
-        next.hostedChains = hostedChains.map { $0.filter { !paths.contains($0) } }
-        if var peers = next.peers {
-            for path in paths { peers.byChain[path] = nil }
-            next.peers = peers
-        }
-        return next
-    }
-
     /// The keys a running node applies as they change: its hosted chains
     /// and the hosted children's peers. Every other key takes a restart.
     public static let liveKeys: Set<String> = ["hostedChains", "peers"]

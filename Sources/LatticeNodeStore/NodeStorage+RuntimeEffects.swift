@@ -271,19 +271,6 @@ extension NodeStorage {
         return await walked.takeVolumes().map(\.volume)
     }
 
-    /// Stores a block execution found valid, and pins it
-    /// (`storeValidBlocks` of the one block). Returns the CIDs of the
-    /// transactions the block carries; throws when it was not stored.
-    @discardableResult
-    package nonisolated func storeValidBlock(
-        _ cid: String, decoded: Block? = nil, at path: ChainPath, from fetcher: any Fetcher
-    ) async throws -> [String] {
-        guard let transactions = try await storeValidBlocks([(cid, decoded)], at: path, from: fetcher)[cid] else {
-            throw NodeAPIError.unresolvedTransactionContent
-        }
-        return transactions
-    }
-
     /// Stores the blocks of one connect job execution found valid, and pins
     /// them, in one transaction of the chain's Volume store. A body fetched from peers is
     /// held in memory until then. Each block's Volumes are the ones its
@@ -493,22 +480,6 @@ extension NodeStorage {
               let childBytes = try? await localFetcher(.anyChain).fetch(rawCid: block.children.rawCID),
               let children = FlatDictionary<BlockHeader>(data: childBytes) else { return nil }
         return (block, children)
-    }
-
-    /// Store an execution's materialized post-state: every Volume the
-    /// execution loaded, each as its own boundary.
-    package static func storeExecutedState(_ state: LatticeState, in storer: any VolumeStorer) async throws {
-        try await storeLoaded(LatticeStateHeader(node: state), in: storer)
-    }
-
-    private static func storeLoaded(_ header: any Header, in storer: any VolumeStorer) async throws {
-        guard loadedNode(of: header) != nil else { return }
-        if let volume = header as? any Volume {
-            try await volume.store(storer: storer)
-        }
-        for child in children(of: header) {
-            try await storeLoaded(child, in: storer)
-        }
     }
 
     /// The headers a loaded node names; none when it is not loaded.
