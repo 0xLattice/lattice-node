@@ -49,24 +49,6 @@ extension NodeRuntime {
         /// nothing it was built from changes (`ChildTemplateCache`).
         let childTemplates = ChildTemplateCache()
 
-        /// One overlay session per peer key; the core sees `(key, id)`.
-        /// Every change publishes what the open sessions' hellos advertised.
-        /// A session that opened is told what this node hosts and asked what
-        /// it hosts: each level's rendezvous is announced and looked at again.
-        var sessions: [String: Session] = [:] {
-            didSet {
-                let ready = sessions.values.filter(\.ready)
-                remote.peerCapabilities.set(ready.sorted { $0.id < $1.id }.map { ($0.peer, $0.capabilities) })
-                if ready.isEmpty { maintenance.sessionsClosed() }
-                if ready.count > oldValue.values.filter(\.ready).count {
-                    startNetworkMaintenance()
-                    retention.retryFills(core.levels)
-                }
-            }
-        }
-        var nextSession: UInt64 = 1
-        /// The keys of the peers connected now hosting each chain.
-        var connectedHosts = ConnectedHosts()
         /// RPCs waiting on their answer, by reply ID.
         var replies: [UInt64: (path: ChainPath, reply: CheckedContinuation<NodeRuntimeReply, any Error>)] = [:]
         var nextReply: UInt64 = 1
@@ -96,17 +78,9 @@ extension NodeRuntime {
         var maintenance: Maintenance
         /// Announced transactions being fetched and recently fetched.
         var transactionFetches: TransactionFetches
-
-        struct Session {
-            let peer: AuthenticatedPeer
-            let id: UInt64
-            var ready = false
-            /// What this session's hello said the peer speaks beyond version 6.
-            var capabilities: Set<String> = []
-            /// The hello this node last sent on the session.
-            var sentHello: Data?
-            var coreID: LatticeNodeCore.PeerID { .init(key: peer.key.hex, session: id) }
-        }
+        /// The overlay sessions, one per peer key (the core sees `(key,
+        /// id)`), and the hosts each level has met.
+        var sessions: Sessions
 
         init(
             core: NodeCore,
@@ -153,6 +127,7 @@ extension NodeRuntime {
             )
             self.readModel = ReadModel(inputs: inputs, templateDigest: templateDigest)
             self.transactionFetches = TransactionFetches(ivy: ivy, inputs: inputs)
+            self.sessions = Sessions(capabilities: remote.peerCapabilities)
             self.maintenance = Maintenance(ivy: ivy, inputs: inputs, capabilities: remote.peerCapabilities, peerMemory: peerMemory)
             self.jobs = JobPool(workers: workers, inputs: inputs, observeJob: observeJob)
             self.failStop = failStop
@@ -177,8 +152,8 @@ extension NodeRuntime {
                 guard bodyFetches.failed(BodyKey(path: path, cid: cid), reason, detail: detail) else { return true }
                 return await step(.level(path, .bodyUnavailable(cid: cid)))
             case .helloDeadline(let key, let id):
-                guard let session = sessions[key], session.id == id, !session.ready else { return true }
-                sessions[key] = nil
+                guard let session = sessions.waiting(key, id: id) else { return true }
+                sessionsChanged(sessions.close(key))
                 _ = await ivy.disconnectSession(ifCurrent: session.peer)
                 return true
             case .jobDone(let id, let events, let times):
@@ -299,7 +274,7 @@ extension NodeRuntime {
         /// A maintenance pass (`Maintenance`), unless one runs: then the
         /// next.
         mutating func startNetworkMaintenance() {
-            maintenance.start(core, sessionReady: sessions.values.contains(where: \.ready), configuration: configuration)
+            maintenance.start(core, sessionReady: sessions.anyReady, configuration: configuration)
         }
 
         mutating func answer(_ id: UInt64, _ result: Result<NodeRuntimeReply, any Error>) {

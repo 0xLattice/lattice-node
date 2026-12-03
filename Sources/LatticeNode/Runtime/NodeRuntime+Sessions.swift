@@ -19,13 +19,11 @@ extension NodeRuntime.Loop {
                 _ = await ivy.disconnectSession(ifCurrent: peer)
                 return true
             }
-            let replaced = sessions[peer.key.hex]
-            let id = nextSession
             let hello = helloPayload()
-            sessions[peer.key.hex] = Session(peer: peer, id: id, sentHello: hello)
-            nextSession += 1
+            let (opened, replaced, change) = sessions.open(peer, hello: hello)
+            sessionsChanged(change)
             let (inputs, key) = (inputs, peer.key.hex)
-            Timers.deadline(after: helloTimeout, generation: id) { id in
+            Timers.deadline(after: helloTimeout, generation: opened.id) { id in
                 inputs.yield(.helloDeadline(peerKey: key, session: id))
             }
             // Built at each connect, so it names what is hosted now.
@@ -46,9 +44,9 @@ extension NodeRuntime.Loop {
                 return await meetHosts()
             }
         case .disconnected(let key):
-            guard let session = sessions[key],
+            guard let session = sessions.any(key),
                   !(await ivy.connectedPeers).contains(session.peer.id) else { return true }
-            sessions[key] = nil
+            sessionsChanged(sessions.close(key))
             maintenance.sessionLost(peers: sessions.count, configuration: configuration)
             if session.ready {
                 guard await step(.peerGone(session.coreID)) else { return false }
@@ -58,7 +56,7 @@ extension NodeRuntime.Loop {
         case .hello(let peer, let payload):
             // A ready session's later hello replaces its claims, if its
             // first hello said it sends them; otherwise it is ignored.
-            guard var session = sessions[peer.key.hex], session.peer.sessionID == peer.sessionID,
+            guard var session = sessions.current(peer),
                   !session.ready || session.capabilities.contains(ChainHandshake.helloUpdates) else {
                 return true
             }
@@ -70,7 +68,7 @@ extension NodeRuntime.Loop {
                     // A later hello that does not hold is ignored: the
                     // session keeps the claims it has.
                     guard !session.ready else { return true }
-                    sessions[peer.key.hex] = nil
+                    sessionsChanged(sessions.close(peer.key.hex))
                     _ = await ivy.disconnectSession(ifCurrent: peer)
                     return true
                 }
@@ -86,7 +84,7 @@ extension NodeRuntime.Loop {
                 resend = current
                 session.sentHello = current
             }
-            sessions[peer.key.hex] = session
+            sessionsChanged(sessions.update(session))
             if let resend { await outbox.send(to: peer, topic: OverlayTopic.overlayHello, payload: resend) }
             // Asked for a route when a peer cannot be dialled. A session
             // that is itself relayed cannot carry another.
@@ -106,16 +104,10 @@ extension NodeRuntime.Loop {
             guard await step(.peerReady(session.coreID)) else { return false }
             return await meetHosts()
         case .sync(let peer, let chainPath, let message):
-            guard let session = sessions[peer.key.hex], session.peer.sessionID == peer.sessionID,
-                  session.ready else {
-                return true
-            }
+            guard let session = sessions.ready(peer) else { return true }
             return await step(.received(session.coreID, chainPath, message))
         case .transactionAvailable(let peer, let cid):
-            guard let session = sessions[peer.key.hex], session.peer.sessionID == peer.sessionID,
-                  session.ready else {
-                return true
-            }
+            guard let session = sessions.ready(peer) else { return true }
             transactionFetches.fetch(cid, from: session.peer, as: session.coreID, levels: core.levels)
         }
         return true
@@ -132,11 +124,20 @@ extension NodeRuntime.Loop {
 
     /// The chain's own current peers: every session for Nexus; for a
     /// child, those whose hello named it or its rendezvous names.
-    func hosts(of path: ChainPath) -> [Session] {
-        let hosting = ChainHandshake.hosting(path)
-        return sessions.values.filter {
-            $0.ready && (path == core.rootPath || $0.capabilities.contains(hosting)
-                || maintenance.currentPeers[path]?.contains($0.peer.id.publicKey) == true)
+    func hosts(of path: ChainPath) -> [NodeRuntime.Sessions.Session] {
+        sessions.hosts(of: path, root: core.rootPath, currentPeers: maintenance.currentPeers[path])
+    }
+
+    /// What follows a change to the ready sessions: when the last one went,
+    /// what was announced is announced again by the next session's pass;
+    /// when one more is ready, it is told what this node hosts and asked
+    /// what it hosts (a maintenance pass), and the fills that failed for
+    /// want of a peer run again.
+    mutating func sessionsChanged(_ change: NodeRuntime.Sessions.Change) {
+        if change.lastGone { maintenance.sessionsClosed() }
+        if change.gained {
+            startNetworkMaintenance()
+            retention.retryFills(core.levels)
         }
     }
 
@@ -145,17 +146,11 @@ extension NodeRuntime.Loop {
     /// new connection. False when a step fail-stopped.
     mutating func meetHosts() async -> Bool {
         for path in core.ordered {
-            let entered = connectedHosts.update(path, Set(hosts(of: path).map(\.peer.id.publicKey)))
+            let entered = sessions.meet(path, hosts(of: path))
             guard entered, let bodies = core.levels[path]?.bodies,
                   !bodies.parked.isEmpty || !bodies.requested.isEmpty else { continue }
             guard await step(.level(path, .providerJoined)) else { return false }
         }
         return true
-    }
-
-    /// The live, ready session the core's peer names.
-    func session(_ peer: LatticeNodeCore.PeerID) -> Session? {
-        guard let session = sessions[peer.key], session.id == peer.session, session.ready else { return nil }
-        return session
     }
 }
