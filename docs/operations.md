@@ -238,6 +238,9 @@ Notes for specific upgrades:
 - **6.0.3.** Reads and writes the same store as 6.0.0. Reading the stored
   chain facts at start decodes each fact about nine times faster, roughly
   halving the read part of a start.
+- **6.0.4.** Reads and writes the same store as 6.0.0. Adding a chain while
+  another is being deleted, reading a newly added chain's journal, and
+  dropping a chain mid state fill no longer stop sync on the other chains.
 - **Per-chain `peers`.** Releases before chains had their own peer lists
   read `peers` only as an array and refuse the keyed form. Before going back
   to one, rewrite `peers` as Nexus's array.
