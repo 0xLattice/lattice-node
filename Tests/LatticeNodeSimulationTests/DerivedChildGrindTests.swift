@@ -1194,6 +1194,31 @@ final class DerivedChildGrindTests: XCTestCase {
         }
     }
 
+    /// C is asked of one peer and not yet answered when D, on C, comes
+    /// from another: D waits for that answer instead of asking for C with
+    /// its ancestors. Once the first peer is gone without answering, D asks
+    /// its own peer, and all are weighed.
+    func testAHeaderWhoseParentIsAskedWaitsForItsAnswer() async throws {
+        let line = try await lineWorld()
+        var host = await lineHost(line)
+        host.serving[Self.alpha, default: [:]][Self.alphaHost] = line.served
+        await host.step(.received(Self.otherHost, Self.alpha, .stream(StreamPage(
+            requestID: 0, logID: "peer", entries: [StreamEntry(position: 1, entry: .header(line.c.cid))], hasMore: false
+        ))))
+        XCTAssertTrue(host.take().contains {
+            if case .getData(_, let cids) = $0.message { return cids.contains(line.c.cid) } else { return false }
+        }, "C is asked of the peer that logged it")
+        await host.relay(line.d, at: Self.alpha, from: Self.alphaHost, proofs: [line.proofs.d])
+        let waiting = try host.digest(Self.alpha)
+        XCTAssertNil(waiting.blocks[line.c.cid], "D waits for the answer already asked for, not C's ancestors from its own peer")
+        XCTAssertNil(waiting.blocks[line.d.cid])
+
+        await host.step(.peerGone(Self.otherHost))
+        let alpha = try host.digest(Self.alpha)
+        XCTAssertNotNil(alpha.blocks[line.c.cid], "D asked its own peer for C")
+        XCTAssertNotNil(alpha.blocks[line.d.cid])
+    }
+
     // MARK: - Many carriers
 
     /// N0 and N1 (carrying Alpha's genesis G); C on G; `count` siblings on

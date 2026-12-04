@@ -526,9 +526,10 @@ public struct ChainCore: Sendable {
     }
 
     /// Forget `peer`. Each pending header it announced moves to its next
-    /// live announcer.
+    /// live announcer, and each whose parent it was asked for looks again.
     private mutating func drop(_ peer: PeerID, _ turn: inout Turn) {
-        guard sync.peers.removeValue(forKey: peer) != nil else { return }
+        guard let state = sync.peers.removeValue(forKey: peer) else { return }
+        unasked(state.data, &turn)
         if !isRoot { dropProofSource(peer) }
         for parent in [true, false] {
             sync.wants[WantSlot(peer: peer, parent: parent)] = nil
