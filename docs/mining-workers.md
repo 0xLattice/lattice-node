@@ -25,6 +25,12 @@ coordinators handed the same template (the node answers simultaneous
 requests with one) search different nonces instead of finding the same
 hits. A range never runs past `2^64 - 1`.
 
+Nonces are therefore routinely larger than 2^53. A worker must read
+`--start-nonce` and write `nonce`, `rangeStart` and `rangeCount` as unsigned
+64-bit integers; one that passes them through a floating-point number (the
+default for JSON numbers in JavaScript) reports a nonce that does not hash
+below the target, and the node refuses it.
+
 `--prefix-hex` is the preferred input: a worker needs no block parser, only
 SHA-256. `--block-hex` remains for workers that want the full block. Workers
 must accept (or ignore) both.

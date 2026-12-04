@@ -794,6 +794,15 @@ final class MiningCoordinatorTests: XCTestCase {
         )
     }
 
+    /// Random starts put nonces far above 2^53, where a floating-point
+    /// number can no longer hold one exactly.
+    func testWorkerResultKeepsANonceAbove2To53Exact() throws {
+        let json = #"{"workId":"work-1","status":"found","nonce":9223372036854775805,"hash":null,"rangeStart":9223372036854775001,"rangeCount":1000}"#
+        let result = try JSONDecoder().decode(MiningWorkerProcessResult.self, from: Data(json.utf8))
+        XCTAssertEqual(result.nonce, 9_223_372_036_854_775_805)
+        XCTAssertEqual(result.rangeStart, 9_223_372_036_854_775_001)
+    }
+
     func testHTTPSubmitDecodesProtocolRejectionDespiteHTTPConflict() throws {
         let response = try XCTUnwrap(HTTPURLResponse(
             url: URL(string: "http://127.0.0.1/mining/work")!,
