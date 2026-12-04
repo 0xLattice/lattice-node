@@ -550,6 +550,32 @@ func addPublicReadRoutes<Context: RequestContext>(
             context: context
         )
     }
+    // Issuance from the tip's spec: JSON, and each figure as a bare decimal
+    // number, the form coin trackers and exchanges poll.
+    let supply: @Sendable (Request) async throws -> ExplorerSupply = { request in
+        let service = try byPath(request)
+        guard explorerChainPathAllows(request, own: service.explorerChainPath()) else {
+            throw HTTPError(.notFound)
+        }
+        guard let supply = await service.explorerSupply() else {
+            throw HTTPError(.notFound)
+        }
+        return supply
+    }
+    router.get("api/supply") { request, context in
+        try jsonCached(
+            try await supply(request),
+            cacheControl: statusCacheControl,
+            request: request,
+            context: context
+        )
+    }
+    router.get("api/supply/issued") { request, _ in
+        plainNumber(try await supply(request).issued)
+    }
+    router.get("api/supply/max") { request, _ in
+        plainNumber(try await supply(request).maxSupply)
+    }
     // A child chain's declared read URLs, UNVERIFIED (the reader checks what
     // each serves), found through the child's rendezvous. `chainPath` names
     // the child; its parent must be hosted here. Bounded: a few providers
@@ -660,6 +686,18 @@ private func jsonCached<Value: Encodable, Context: RequestContext>(
     var response = try json(value, request: request, context: context)
     response.headers[.cacheControl] = cacheControl
     return response
+}
+
+/// One integer as a bare decimal body, for clients that read a single number.
+private func plainNumber(_ value: UInt64) -> Response {
+    Response(
+        status: .ok,
+        headers: [
+            .contentType: "text/plain; charset=utf-8",
+            .cacheControl: statusCacheControl,
+        ],
+        body: ResponseBody(byteBuffer: ByteBuffer(string: String(value)))
+    )
 }
 
 /// GET /transactions/:cid response: the decoded, content-verified
