@@ -381,7 +381,7 @@ final class MiningCoordinatorTests: XCTestCase {
             nodeClient: node,
             workers: workers,
             totalBatchSize: 10,
-            nonceOffset: 5
+            nonceStart: { _ in 5 }
         )
 
         let result = await coordinator.runBatch()
@@ -728,7 +728,7 @@ final class MiningCoordinatorTests: XCTestCase {
         XCTAssertEqual(metrics.assignedRangeCount, 2)
     }
 
-    func testNonceOffsetResetsWhenWorkIdChanges() async {
+    func testEachNewWorkIdStartsAtItsOwnNonceStart() async {
         let recorder = RangeRecorder()
         let worker = MiningCoordinatorWorker(id: "w0") { _, range in
             await recorder.record(workerId: "w0", range: range)
@@ -745,7 +745,7 @@ final class MiningCoordinatorTests: XCTestCase {
             nodeClient: node,
             workers: [worker],
             totalBatchSize: 4,
-            nonceOffset: 5,
+            nonceStart: { $0 == "work-2" ? 100 : 5 },
             staleProbeEnabled: false
         )
 
@@ -757,8 +757,41 @@ final class MiningCoordinatorTests: XCTestCase {
         XCTAssertEqual(ranges, [
             NonceSearchRange(startNonce: 5, count: 4),
             NonceSearchRange(startNonce: 9, count: 4),
-            NonceSearchRange(startNonce: 0, count: 4)
+            NonceSearchRange(startNonce: 100, count: 4)
         ])
+    }
+
+    func testRandomNonceStartLeavesTheUpperHalfAsHeadroom() {
+        let starts = (0..<64).map { _ in MiningCoordinator.randomNonceStart("work-1") }
+        XCTAssertTrue(starts.allSatisfy { $0 <= UInt64.max >> 1 })
+        XCTAssertGreaterThan(Set(starts).count, 1, "a start is drawn per work, not fixed")
+    }
+
+    /// Two coordinators handed the same work (the node answers simultaneous
+    /// template requests with one template) must not search the same nonces.
+    func testTwoCoordinatorsOnTheSameWorkSearchDisjointRanges() async {
+        var searched: [NonceSearchRange] = []
+        for _ in 0..<2 {
+            let recorder = RangeRecorder()
+            let worker = MiningCoordinatorWorker(id: "w0") { _, range in
+                await recorder.record(workerId: "w0", range: range)
+                return nil
+            }
+            let coordinator = MiningCoordinator(
+                nodeClient: StubNodeClient(workResponses: [work, work]),
+                workers: [worker],
+                totalBatchSize: 1_000,
+                staleProbeEnabled: false
+            )
+            _ = await coordinator.runBatch()
+            searched.append(contentsOf: await recorder.recordedRanges())
+        }
+        XCTAssertEqual(searched.count, 2)
+        let (a, b) = (searched[0], searched[1])
+        XCTAssertTrue(
+            a.startNonce &+ a.count <= b.startNonce || b.startNonce &+ b.count <= a.startNonce,
+            "\(a) overlaps \(b)"
+        )
     }
 
     func testHTTPSubmitDecodesProtocolRejectionDespiteHTTPConflict() throws {
@@ -1024,6 +1057,7 @@ final class MiningCoordinatorTests: XCTestCase {
             nodeClient: node,
             workers: workers,
             totalBatchSize: 2,
+            nonceStart: { _ in 0 },
             staleProbeEnabled: false
         )
 
@@ -1318,6 +1352,7 @@ final class MiningCoordinatorTests: XCTestCase {
             nodeClient: node,
             workers: [merged.worker(id: "w0", ledger: ledger)],
             totalBatchSize: MergedWork.span,
+            nonceStart: { _ in 0 },
             staleProbeEnabled: false
         )
 
@@ -1364,6 +1399,7 @@ final class MiningCoordinatorTests: XCTestCase {
             nodeClient: node,
             workers: (0..<4).map { merged.worker(id: "w\($0)", ledger: ledger) },
             totalBatchSize: MergedWork.span,
+            nonceStart: { _ in 0 },
             staleProbeEnabled: false
         )
 

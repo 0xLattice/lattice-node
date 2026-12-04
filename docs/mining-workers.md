@@ -19,6 +19,12 @@ The coordinator spawns the `--worker-executable` per batch with:
 --prefix-hex <hex of the consensus PoW preimage prefix>
 ```
 
+`--start-nonce` can be anywhere in the 64-bit nonce space, not only near 0.
+The coordinator starts each new work ID at a random nonce below 2^63, so
+coordinators handed the same template (the node answers simultaneous
+requests with one) search different nonces instead of finding the same
+hits. A range never runs past `2^64 - 1`.
+
 `--prefix-hex` is the preferred input: a worker needs no block parser, only
 SHA-256. `--block-hex` remains for workers that want the full block. Workers
 must accept (or ignore) both.

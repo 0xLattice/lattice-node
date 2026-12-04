@@ -205,6 +205,7 @@ public actor MiningCoordinator {
     private let maxSubmitRetries: Int
     private var nextNonceOffset: UInt64
     private var nonceWorkId: String?
+    private let nonceStart: @Sendable (_ workId: String) -> UInt64
     private var loopTask: Task<Void, Never>?
     private var metricsState = MiningCoordinatorMetrics()
 
@@ -212,7 +213,7 @@ public actor MiningCoordinator {
         nodeClient: any MiningCoordinatorNodeClient,
         workers: [MiningCoordinatorWorker],
         totalBatchSize: UInt64,
-        nonceOffset: UInt64 = 0,
+        nonceStart: @escaping @Sendable (_ workId: String) -> UInt64 = MiningCoordinator.randomNonceStart,
         staleProbeEnabled: Bool = true,
         staleProbeInterval: Duration = .seconds(2),
         retryBackoffDelay: Duration = .milliseconds(250),
@@ -221,7 +222,8 @@ public actor MiningCoordinator {
         self.nodeClient = nodeClient
         self.workers = workers.isEmpty ? [.local()] : workers
         self.totalBatchSize = max(totalBatchSize, 1)
-        self.nextNonceOffset = nonceOffset
+        self.nonceStart = nonceStart
+        self.nextNonceOffset = 0
         self.staleProbeEnabled = staleProbeEnabled
         // A zero interval would hammer the node's status route.
         self.staleProbeIntervalNanoseconds = max(Self.nanoseconds(staleProbeInterval), 1_000_000)
@@ -288,8 +290,8 @@ public actor MiningCoordinator {
         }
 
         metricsState.currentWorkId = work.workId
-        if let nonceWorkId, nonceWorkId != work.workId {
-            nextNonceOffset = 0
+        if nonceWorkId != work.workId {
+            nextNonceOffset = nonceStart(work.workId)
         }
         nonceWorkId = work.workId
         metricsState.activeWorkerCount = workers.count
@@ -542,6 +544,19 @@ public actor MiningCoordinator {
         let assigned = ranges.reduce(UInt64(0)) { $0 &+ $1.count }
         nextNonceOffset = nextNonceOffset &+ assigned
         return ranges
+    }
+
+    /// Where a coordinator starts searching a new work ID: a random nonce in
+    /// the lower half of the space. The node answers simultaneous template
+    /// requests with the same work, so coordinators that each started at 0
+    /// searched the same nonces and every hit after the first was a
+    /// duplicate. Two coordinators that each search N nonces from random
+    /// starts overlap with a chance of about 2N / 2^63: one in a hundred
+    /// thousand for an hour of 10 GH/s. The upper half is headroom, so a
+    /// range never wraps past `UInt64.max`, which a worker outside this
+    /// package may not handle.
+    public nonisolated static func randomNonceStart(_ workId: String) -> UInt64 {
+        UInt64.random(in: 0...(UInt64.max >> 1))
     }
 
     public nonisolated static func allocateRanges(
