@@ -49,7 +49,9 @@ extension ChainCore {
             sync.peers[peer]?.readToEnd = false
             sync.peers[peer]?.holes = []
             sync.peers[peer]?.requested = 0
+            let request = sync.peers[peer]?.data
             sync.peers[peer]?.data = nil
+            unasked(request, &turn)
         }
         for item in page.entries {
             guard let state = sync.peers[peer], item.position > state.taken else { continue }
@@ -197,6 +199,7 @@ extension ChainCore {
         }
         if asked != nil { nextWant(of: peer, parent: true, &turn) }
         if let data {
+            unasked(data, &turn)
             let rest = data.cids.filter { !received.contains($0) }
             if rest.isEmpty {
                 pump(peer, &turn)
@@ -350,8 +353,26 @@ extension ChainCore {
             } else {
                 insert(header, &turn)
             }
-        } else if sync.pending.entries[parent] == nil, !awaitsItsWork(parent), !header.askedParent {
+        } else if sync.pending.entries[parent] == nil, !awaitsItsWork(parent), !header.askedParent, !isAsked(parent) {
             want(header, parent: true, &turn)
+        }
+    }
+
+    /// Whether `cid` is asked of a peer by CID now: its answer brings it, so
+    /// a pending child of it does not ask for it and its ancestors
+    /// meanwhile. Asked, a peer serves the header again with a page of
+    /// ancestors this node mostly holds or has asked for.
+    func isAsked(_ cid: String) -> Bool {
+        sync.peers.values.contains { $0.data?.cids.contains(cid) == true }
+    }
+
+    /// A request by CID ended (answered, its peer left, or its log
+    /// changed): the pending headers whose parent it asked for look again.
+    /// One whose parent did not come, or came and was not held, may now ask
+    /// for it with its ancestors; what is still asked again waits on.
+    mutating func unasked(_ request: InFlightData?, _ turn: inout Turn) {
+        for cid in request?.cids ?? [] {
+            for child in (sync.pending.childrenOf[cid] ?? []).sorted() { dirty(child, &turn) }
         }
     }
 
