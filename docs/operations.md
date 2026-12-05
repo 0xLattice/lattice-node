@@ -241,6 +241,14 @@ Notes for specific upgrades:
 - **6.0.4.** Reads and writes the same store as 6.0.0. Adding a chain while
   another is being deleted, reading a newly added chain's journal, and
   dropping a chain mid state fill no longer stop sync on the other chains.
+- **6.0.5.** Reads and writes the same store as 6.0.0. A header whose
+  parent has already been asked of a peer waits for that answer, which cut
+  the header bytes of a fresh child-chain sync by about a third. The mining
+  coordinator starts each new work at a random nonce, so coordinators handed
+  the same template no longer report duplicate hits; an external worker must
+  keep nonces as unsigned 64-bit integers
+  ([External mining workers](mining-workers.md)). The image is also built
+  for linux/arm64.
 - **Per-chain `peers`.** Releases before chains had their own peer lists
   read `peers` only as an array and refuse the keyed form. Before going back
   to one, rewrite `peers` as Nexus's array.
