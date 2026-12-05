@@ -27,8 +27,8 @@ incentive to build the chain and to expand it: it is worth something only if
 Nexus grows, so the people who hold it gain the same way every miner and
 holder does.
 
-It is not a foundation treasury, a community fund or a grant pool, and it is
-not held on anyone else's behalf.
+It will also be used to provide liquidity, to fund development and to grow
+the ecosystem.
 
 ## What is not promised
 
