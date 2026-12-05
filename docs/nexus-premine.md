@@ -32,12 +32,10 @@ not held on anyone else's behalf.
 
 ## What is not promised
 
-There is no lock, no vesting schedule and no burn. The protocol could not
-enforce one: Nexus has no timelocks and no multisig. The key can sign a
-transfer at any time, and nothing published here says it will not.
+There is no lock, no vesting schedule and no burn.
 
-What holds the premine in place is the incentive above, not a rule. Weigh
-that as it is.
+That being said, the creators of Lattice are in this project for the long
+term.
 
 ## What has moved
 
