@@ -52,6 +52,8 @@ bafyreiggtg4ezifboyekbf4gxst2jr3mpjqcxsbmopy7w6fp46g4ngpgxa
 
 It contains the deterministic premine transaction for public key
 `ed01fe416588df6e7fa5213c0d3e430f504bb5203172120c86b874826b55f53bdb7d`.
+What the premine is, who holds it and how to watch it are in
+[The Nexus premine](nexus-premine.md).
 
 - On an empty store the node constructs the genesis locally, recomputes its
   CID, and uses it only for configured root bootstrap. It is never accepted
