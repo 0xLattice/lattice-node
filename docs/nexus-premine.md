@@ -34,9 +34,6 @@ the ecosystem.
 
 There is no lock, no vesting schedule and no burn.
 
-That being said, the creators of Lattice are in this project for the long
-term.
-
 ## Checking it
 
 The address is public, so every move is visible. Read its balance on any
