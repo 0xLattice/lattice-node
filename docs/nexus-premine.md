@@ -37,16 +37,6 @@ There is no lock, no vesting schedule and no burn.
 That being said, the creators of Lattice are in this project for the long
 term.
 
-## What has moved
-
-One transaction, as of block 7,224:
-
-| Block | Date | Amount | To | Transaction |
-|---|---|---|---|---|
-| 4,907 | 9 October 2026 | 10,000 NEX, plus a fee of 1 | `bafyreihoqrzximo6nqjdbls27o6varwtbclr2whnlqoh53z6zian4ht4xa` | `bafyreihcky7nrtyzx76fw6u3nro3bxmcnzboctyhpd7ybbdcedu7derzde` |
-
-The address holds 183,836,334,319 NEX.
-
 ## Checking it
 
 The address is public, so every move is visible. Read its balance on any
