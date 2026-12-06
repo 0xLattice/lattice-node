@@ -5,6 +5,7 @@
 import Foundation
 import ArgumentParser
 import Lattice
+import Multikey
 
 struct Key: ParsableCommand {
     static let configuration = CommandConfiguration(
@@ -20,6 +21,9 @@ struct Key: ParsableCommand {
         @Option(name: .long, help: "Destination path; refuses to overwrite.")
         var out: String
 
+        @Option(name: .long, help: "Signature scheme: ed25519, or slh-dsa-sha2-128s (hash-based: security rests on SHA-256 alone; signatures are 7,856 bytes).")
+        var type: String = KeyType.ed25519.name
+
         private struct KeyFile: Encodable {
             let address: String
             let privateKey: String
@@ -31,7 +35,10 @@ struct Key: ParsableCommand {
             guard !FileManager.default.fileExists(atPath: url.path) else {
                 throw ValidationError("refusing to overwrite existing key file: \(out)")
             }
-            let pair = CryptoUtils.generateKeyPair()
+            guard let keyType = KeyType.allCases.first(where: { $0.name == type }),
+                  let pair = CryptoUtils.generateKeyPair(keyType: keyType) else {
+                throw ValidationError("unknown key type \(type); use ed25519 or slh-dsa-sha2-128s")
+            }
             let file = KeyFile(
                 address: CryptoUtils.createAddress(from: pair.publicKey),
                 privateKey: pair.privateKey,

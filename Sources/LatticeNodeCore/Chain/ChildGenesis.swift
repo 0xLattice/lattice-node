@@ -46,7 +46,8 @@ public enum ChildGenesis {
             guard body.chainPath == chainPath else {
                 throw PremineError("genesis transaction \(index) is for \(body.chainPath.joined(separator: "/")), not \(chainPath.joined(separator: "/"))")
             }
-            guard transaction.signaturesAreValid(), transaction.signaturesMatchSigners() else {
+            guard transaction.signatureKeyTypesAreVerified,
+                  transaction.signaturesAreValid(), transaction.signaturesMatchSigners() else {
                 throw PremineError("genesis transaction \(index) is not signed by exactly its signers")
             }
             guard body.accountActions.isEmpty, body.depositActions.isEmpty,

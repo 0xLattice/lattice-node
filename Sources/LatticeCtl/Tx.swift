@@ -13,6 +13,7 @@ import FoundationNetworking
 #endif
 import ArgumentParser
 import Lattice
+import Multikey
 import LatticeNodeConfig
 import cashew
 import LatticeNodeAPI
@@ -291,9 +292,14 @@ struct TxOptions: ParsableArguments {
             chainPath: path
         )
         let header = try HeaderImpl(node: body)
-        guard let signature = TransactionSigning.sign(
-            bodyHeader: header, privateKeyHex: signer.privateKey
-        ) else {
+        // The key file's public key says which scheme its private key signs
+        // with.
+        let rule = CryptoUtils.signatureRule(forPublicKeyHex: signer.publicKey)
+        guard rule == .ed25519 || rule == .slhDSASHA2128s,
+              let signature = TransactionSigning.sign(
+                body: body, bodyCID: header.rawCID, privateKeyHex: signer.privateKey,
+                keyType: rule == .ed25519 ? .ed25519 : .slhDSASHA2128s
+              ) else {
             throw CtlError("signing failed; check the key file")
         }
         let response: SubmitTransactionResponse = try await post(

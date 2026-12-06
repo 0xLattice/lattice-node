@@ -184,9 +184,9 @@ final class LatticeCtlE2ETests: XCTestCase {
         let file: URL
     }
 
-    private func makeKey(_ directory: URL, _ name: String) async throws -> TestKey {
+    private func makeKey(_ directory: URL, _ name: String, type: String? = nil) async throws -> TestKey {
         let path = directory.appendingPathComponent("\(name).json")
-        _ = try await runKeyTool(["key", "generate", "--out", path.path])
+        _ = try await runKeyTool(["key", "generate", "--out", path.path] + (type.map { ["--type", $0] } ?? []))
         struct KeyFile: Decodable { let address: String }
         let decoded = try JSONDecoder().decode(
             KeyFile.self, from: Data(contentsOf: path)
@@ -380,7 +380,10 @@ final class LatticeCtlE2ETests: XCTestCase {
         )
         defer { try? FileManager.default.removeItem(at: scratch) }
         let miner = try await makeKey(scratch, "miner")
-        let recipient = try await makeKey(scratch, "recipient")
+        // The recipient's key is hash-based: it is paid like any address, and
+        // spends with a signature of the other scheme.
+        let recipient = try await makeKey(scratch, "recipient", type: "slh-dsa-sha2-128s")
+        let third = try await makeKey(scratch, "third")
         // Upgraded with no edits: the node starts from a lattice.json that
         // still holds `mine`, and the miner mines from it.
         let host = try await bringUpMiningHost(miner: miner, olderMiningConfig: true)
@@ -402,6 +405,13 @@ final class LatticeCtlE2ETests: XCTestCase {
         ])
         try await waitFor("transfer mined", seconds: 240) {
             await self.balance(host, recipient.address) == 10
+        }
+        try await submitUntilAccepted("Nexus accepts a transfer signed with the hash-based key", host, [
+            "send", "--chain", "Nexus", "--key", recipient.file.path,
+            "--to", third.address, "--amount", "3",
+        ])
+        try await waitFor("hash-signed transfer mined", seconds: 240) {
+            await self.balance(host, third.address) == 3
         }
     }
 
