@@ -79,6 +79,7 @@ enum BodyWait: Sendable, Equatable, CustomStringConvertible {
             case .notAcceptedAtCurrentChain: "notAcceptedAtCurrentChain"
             case .executedVerdictContradiction: "executedVerdictContradiction"
             case .proofOfWorkInvalid: "proofOfWorkInvalid"
+            case .belowSettledRoot: "belowSettledRoot"
             }
             return "not connected: \(name)"
         }

@@ -70,9 +70,17 @@ See [Mining](mining.md).
 
 ### Keys and transactions
 
+A key signs with one of two schemes. `ed25519` is the default: 64-byte
+signatures, signed in well under a millisecond. `slh-dsa-sha2-128s` (FIPS
+205) is hash-based, so its security rests on SHA-256 alone, the same
+assumption as mining and block identity; its signatures are 7,856 bytes, so a
+transaction costs more block space, and signing takes longer. The `tx`
+commands read the scheme from the key file. Both stay valid: nothing retires
+Ed25519 keys.
+
 | Command | Effect |
 |---|---|
-| `lattice key generate --out <file>` | Create a key file (address, private key, public key), mode `0600`. |
+| `lattice key generate --out <file> [--type <scheme>]` | Create a key file (address, private key, public key), mode `0600`. `--type` is `ed25519` (the default) or `slh-dsa-sha2-128s`. |
 | `lattice tx send --to <address> --amount <n>` | Transfer coin. |
 | `lattice tx deposit --lock <n>` | Lock coin on a child chain for an exchange with its parent. |
 | `lattice tx receipt --demander <address> --directory <name>` | Pay the demander on the parent chain. |

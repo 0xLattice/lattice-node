@@ -513,7 +513,7 @@ Submits a signed transaction to the pool of the chain it names.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `transaction.signatures` | object | Each signer's public key (hex) to its signature (hex). |
+| `transaction.signatures` | object | Each signer's public key (Multikey hex) to its signature (hex). The key is Ed25519 (`ed…`, a 64-byte signature) or SLH-DSA-SHA2-128s (`a024…`, a 7,856-byte signature); both are sent as hex here. A key of any other type is refused. |
 | `transaction.body.accountActions` | array | `owner` (string), `delta` (decimal string, signed). |
 | `transaction.body.actions` | array | Key-value state actions: `key` (string), `oldValue`, `newValue` (strings, each optional). |
 | `transaction.body.depositActions` | array | `nonce`, `amountDemanded`, `amountDeposited` (decimal strings), `demander` (string). |

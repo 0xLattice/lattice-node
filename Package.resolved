@@ -1,5 +1,5 @@
 {
-  "originHash" : "3d61affa8f3161ce72801f699d7defd73da8137b8b805a6b478318fb00601a20",
+  "originHash" : "5186cb8a43f59348b0839e9b7581bad3ec35fc2b1b76665156cdaf2abad7dc92",
   "pins" : [
     {
       "identity" : "arraytrie",
@@ -24,8 +24,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/0xLattice/cashew.git",
       "state" : {
-        "revision" : "d2baa3e8e033013fcaf4ebfed8bf265aeb1f46d2",
-        "version" : "5.4.0"
+        "revision" : "75c82793c36dfe67671567e720dfcbc40372369a",
+        "version" : "5.5.0"
       }
     },
     {
@@ -78,8 +78,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/0xLattice/Lattice.git",
       "state" : {
-        "revision" : "bb7b38f3f7e15ab85761e986ed72b39e273981f1",
-        "version" : "59.7.1"
+        "revision" : "f65ee85fca1b4f7f901f1d4e617984234df9b661",
+        "version" : "60.0.0"
       }
     },
     {
@@ -87,8 +87,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/0xLattice/Multikey.git",
       "state" : {
-        "revision" : "413c70e96c4de9af573e16b58ffc6a107911eb9f",
-        "version" : "1.0.0"
+        "revision" : "d3e6d7f7529f16d76a043110f8d61ef8c43a98ca",
+        "version" : "1.1.0"
       }
     },
     {
@@ -393,8 +393,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/0xLattice/VolumeBroker.git",
       "state" : {
-        "revision" : "0c6e2bb0cec3f5369f69f09f6f8df454bd1fe25c",
-        "version" : "10.3.6"
+        "revision" : "234d7b01f37ee71167c282cd25d264be7b3a4a74",
+        "version" : "10.3.7"
       }
     },
     {
