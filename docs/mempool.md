@@ -23,13 +23,10 @@ retriable refusal; such a transaction is never held.
 
 Signature form, reward payment and the other validity rules are consensus:
 see the specification's
-[transaction validation](https://github.com/0xLattice/Lattice/blob/60.0.0/docs/spec.md#7-transaction-validation).
+[transaction validation](https://github.com/0xLattice/Lattice/blob/61.0.0/docs/spec.md#7-transaction-validation).
 
-A transaction is signed with Ed25519 or SLH-DSA-SHA2-128s keys. Consensus
-also accepts, unverified, a signature under any other key type, so that a
-later release can add a scheme without splitting the chain. This node does
-not pool, relay or mine such a transaction: until its key type has a rule,
-anyone who knows the key can sign for it.
+A transaction is signed with Ed25519 or SLH-DSA-SHA2-128s keys. A signature
+under a key of any other type is invalid.
 
 ## Pool rules
 

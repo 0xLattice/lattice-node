@@ -249,10 +249,10 @@ Notes for specific upgrades:
   keep nonces as unsigned 64-bit integers
   ([External mining workers](mining-workers.md)). The image is also built
   for linux/arm64.
-- **7.0.0.** Changes the consensus rules, so every node must upgrade: a
+- **7.0.1.** Changes the consensus rules, so every node must upgrade: a
   node on an earlier release stops following a chain at the first block that
-  uses either change below, and stays on its own shorter chain until it is
-  upgraded. Reads and writes the same store as 6.0.0. The store keeps no
+  carries a transaction signed as below, and stays on its own shorter chain
+  until it is upgraded. Reads and writes the same store as 6.0.0. The store keeps no
   record of a refused block, so a node upgraded late judges those blocks
   again and follows the chain it had refused.
   - A transaction can be signed with an SLH-DSA-SHA2-128s key (FIPS 205),
@@ -260,11 +260,10 @@ Notes for specific upgrades:
     `lattice key generate --type slh-dsa-sha2-128s`. Its signature is 7,856
     bytes against Ed25519's 64, so a block holds far fewer such
     transactions. Ed25519 keys work as before and are not retired.
-  - A block may carry a signature under a key type no rule verifies yet, so
-    that a later signature scheme can be added without another
-    every-node upgrade. This node does not relay or mine such a transaction.
-    Do not send funds to an address of such a key: anyone who learns the key
-    can spend them.
+
+  Run 7.0.1, not 7.0.0. A 7.0.0 node also accepts, unverified, a signature
+  under a key of any other type; 7.0.1 refuses the block that carries one,
+  as every release before 7.0.0 does.
 - **Per-chain `peers`.** Releases before chains had their own peer lists
   read `peers` only as an array and refuse the keyed form. Before going back
   to one, rewrite `peers` as Nexus's array.

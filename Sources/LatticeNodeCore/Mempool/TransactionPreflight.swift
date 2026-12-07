@@ -79,12 +79,7 @@ public enum TransactionPreflight {
             )
             // A transaction that creates value (negative surplus) can never
             // be carried alone under the fee rule, so it is refused here.
-            // Consensus accepts any signature under a key type it has no
-            // rule for, so that a later rule can narrow it. Until then
-            // anyone who knows such a key can sign for it: this node neither
-            // relays nor mines those, whoever judged the signatures.
-            guard resolved.signatureKeyTypesAreVerified,
-                  try await resolved.validateTransactionForNexus(fetcher: fetcher, checksSignatures: checksSignatures),
+            guard try await resolved.validateTransactionForNexus(fetcher: fetcher, checksSignatures: checksSignatures),
                   body.minerSurplus() != nil,
                   body.chainPath == chainPath,
                   chainPath.count > 1
