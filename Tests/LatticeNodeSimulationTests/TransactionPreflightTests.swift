@@ -283,35 +283,25 @@ final class TransactionPreflightTests: XCTestCase {
         XCTAssertEqual(badSignatureResult.disposition, .invalid)
     }
 
-    /// Consensus accepts any signature under a key type it has no rule for
-    /// (anyone who knows the key can sign for it). This node does not pool
-    /// one, whether or not it is asked to judge the signatures.
-    func testATransactionUnderAnUnverifiedKeyTypeIsInvalidHere() async throws {
+    /// A key of a type no rule verifies signs nothing: its transaction is
+    /// invalid, as one with a bad signature is.
+    func testATransactionUnderAnotherKeyTypeIsInvalid() async throws {
         let cas = SimCAS()
         let chain = try await emptyChain(cas: cas)
         let tip = chain.transactionPreflightTip(at: nil)
-        func classify(signedUnder key: String, signature: String, checksSignatures: Bool) async throws -> TransactionPreflightDisposition {
-            let body = TransactionBody(
-                accountActions: [], actions: [], depositActions: [], receiptActions: [], withdrawalActions: [],
-                signers: [CryptoUtils.createAddress(from: key)], nonce: 0, chainPath: [DEFAULT_ROOT_DIRECTORY]
-            )
-            return await TransactionPreflight.classify(
-                Transaction(signatures: [key: signature], body: try HeaderImpl(node: body)),
-                tipCID: tip.cid, snapshot: tip.snapshot,
-                chainPath: [DEFAULT_ROOT_DIRECTORY], fetcher: cas, validationContext: .current,
-                checksPolicies: false, checksSignatures: checksSignatures
-            ).disposition
-        }
-        let unverified = "a124" + String(repeating: "5a", count: 32)
-        for checksSignatures in [true, false] {
-            let disposition = try await classify(signedUnder: unverified, signature: "00", checksSignatures: checksSignatures)
-            XCTAssertEqual(disposition, .invalid, "checksSignatures \(checksSignatures)")
-        }
-        // The same transaction under an Ed25519 key, signatures set aside.
-        let ed25519 = try await classify(
-            signedUnder: CryptoUtils.generateKeyPair().publicKey, signature: "00", checksSignatures: false
+        // Type code 0x1221 (varint `a1 24`).
+        let key = "a124" + String(repeating: "5a", count: 32)
+        let body = TransactionBody(
+            accountActions: [], actions: [], depositActions: [], receiptActions: [], withdrawalActions: [],
+            signers: [CryptoUtils.createAddress(from: key)], nonce: 0, chainPath: [DEFAULT_ROOT_DIRECTORY]
         )
-        XCTAssertNotEqual(ed25519, .invalid)
+        let disposition = await TransactionPreflight.classify(
+            Transaction(signatures: [key: "00"], body: try HeaderImpl(node: body)),
+            tipCID: tip.cid, snapshot: tip.snapshot,
+            chainPath: [DEFAULT_ROOT_DIRECTORY], fetcher: cas, validationContext: .current,
+            checksPolicies: false
+        ).disposition
+        XCTAssertEqual(disposition, .invalid)
     }
 
     func testClassifyFromTheTreesBasis() async throws {

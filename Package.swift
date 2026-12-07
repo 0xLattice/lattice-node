@@ -25,7 +25,7 @@ let package = Package(
     dependencies: [
         .package(
             url: "https://github.com/0xLattice/Lattice.git",
-            exact: "60.0.0"
+            exact: "61.0.0"
         ),
         .package(
             url: "https://github.com/0xLattice/cashew.git",

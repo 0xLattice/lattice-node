@@ -294,11 +294,12 @@ struct TxOptions: ParsableArguments {
         let header = try HeaderImpl(node: body)
         // The key file's public key says which scheme its private key signs
         // with.
-        let rule = CryptoUtils.signatureRule(forPublicKeyHex: signer.publicKey)
-        guard rule == .ed25519 || rule == .slhDSASHA2128s,
+        let keyType = [KeyType.ed25519, .slhDSASHA2128s].first {
+            CryptoUtils.publicKey(forPrivateKeyHex: signer.privateKey, keyType: $0) == signer.publicKey
+        }
+        guard let keyType,
               let signature = TransactionSigning.sign(
-                body: body, bodyCID: header.rawCID, privateKeyHex: signer.privateKey,
-                keyType: rule == .ed25519 ? .ed25519 : .slhDSASHA2128s
+                body: body, bodyCID: header.rawCID, privateKeyHex: signer.privateKey, keyType: keyType
               ) else {
             throw CtlError("signing failed; check the key file")
         }
