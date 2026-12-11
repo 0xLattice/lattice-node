@@ -614,6 +614,48 @@ public struct ExplorerChainSpec: Codable, Sendable, Equatable {
     }
 }
 
+/// `GET /api/supply`: a chain's coin issuance at its executed tip, from its
+/// spec's reward schedule alone. Integer base units: the protocol has no
+/// decimal places.
+///
+/// `issued` is what the schedule has minted through `height`: the genesis
+/// premine plus the block reward of every height from 1. It is an upper
+/// bound on the coin that exists: a block without a reward recipient burns
+/// its reward and fees, and that is not subtracted here. Coin locked in
+/// deposit state is counted too.
+public struct ExplorerSupply: Codable, Sendable, Equatable {
+    public let chain: [String]
+    @DecimalString public var height: UInt64
+    public let tipCID: String
+    /// The genesis premine, `ChainSpec.premineAmount()`.
+    @DecimalString public var premine: UInt64
+    /// The premine plus every scheduled block reward through `height`.
+    @DecimalString public var issued: UInt64
+    /// What the schedule will ever mint: the premine plus every block reward
+    /// from height 1 until the reward reaches 0.
+    @DecimalString public var maxSupply: UInt64
+    /// The reward of the next block, at `height + 1`.
+    @DecimalString public var nextBlockReward: UInt64
+
+    public init(
+        chain: [String],
+        height: UInt64,
+        tipCID: String,
+        premine: UInt64,
+        issued: UInt64,
+        maxSupply: UInt64,
+        nextBlockReward: UInt64
+    ) {
+        self.chain = chain
+        self.height = height
+        self.tipCID = tipCID
+        self.premine = premine
+        self.issued = issued
+        self.maxSupply = maxSupply
+        self.nextBlockReward = nextBlockReward
+    }
+}
+
 public struct ExplorerChainGenesis: Codable, Sendable, Equatable {
     public let genesisHash: String
 
