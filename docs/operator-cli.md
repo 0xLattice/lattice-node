@@ -54,6 +54,7 @@ takes effect.
 | `lattice child host <path>` | Host a chain that already exists. |
 | `lattice child unhost <path>` | Stop hosting a chain and delete its data. |
 | `lattice child commit <path> --key <file>` | Build the chain's next block, commit it on its parent, and push it. |
+| `lattice policy cid <file> [--entry] [--scope <scope>]` | Print a WASM policy module's CID. With `--entry`, print the spec's `wasmPolicies` entry for it, checked against the policy ABI; `--scope` is `transaction` (the default) or `action`. |
 
 See [Child chains](child-chains.md).
 

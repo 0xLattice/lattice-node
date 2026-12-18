@@ -135,7 +135,26 @@ rules are fixed at launch, so a chain with rules is a new path.
    The module is `target/wasm32-unknown-unknown/release/moniker_policy.wasm`.
    Copy it beside your spec as `rules.wasm`.
 
-2. **Write a spec** with no policies yet. Every key is required; these
+2. **Print its spec entry.** `lattice policy cid` gives the module's CID, the
+   one `child create` matches the file by, and with `--entry` the whole
+   `wasmPolicies` entry, after checking the module against the policy ABI:
+
+   ```bash
+   lattice policy cid rules.wasm --entry
+   ```
+
+   ```json
+   {
+     "abiVersion" : 1,
+     "entrypoint" : "lattice_validate_transaction",
+     "moduleCID" : "bafy...",
+     "scope" : "transaction"
+   }
+   ```
+
+   Add `--scope action` for a policy that judges each action instead.
+
+3. **Write the spec** with that entry. Every key is required; the other
    values are what the `--reward` and `--block-time` flags write:
 
    ```json
@@ -148,37 +167,23 @@ rules are fixed at launch, so a chain with rules is a new path.
      "initialReward": 1000,
      "halvingInterval": 1000000,
      "halfLife": 100,
-     "wasmPolicies": []
+     "wasmPolicies": [
+       {
+         "moduleCID": "<the CID from step 2>",
+         "abiVersion": 1,
+         "scope": "transaction",
+         "entrypoint": "lattice_validate_transaction"
+       }
+     ]
    }
    ```
 
-3. **Find the module's CID.** `lattice child create` computes it. A module
-   the spec does not name is refused with its CID, and nothing is created:
+4. **Launch it**, and add the new path to `miner.json`:
 
    ```bash
    lattice child create Nexus/testnet/myrules-1a2b --root ~/lattice \
      --spec spec.json --policy-module rules.wasm
-   # rules.wasm is module bafy..., which the spec's wasmPolicies do not name
    ```
-
-4. **Name it in the spec**, replacing the empty `wasmPolicies`:
-
-   ```json
-   "wasmPolicies": [
-     {
-       "moduleCID": "<the CID from step 3>",
-       "abiVersion": 1,
-       "scope": "transaction",
-       "entrypoint": "lattice_validate_transaction"
-     }
-   ]
-   ```
-
-   `scope` is `transaction` or `action`; the entrypoint for `action` is
-   `lattice_validate_action`.
-
-5. **Launch it** with the same command as step 3, and add the new path to
-   `miner.json`.
 
 ## Nested chains
 
