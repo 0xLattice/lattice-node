@@ -641,6 +641,28 @@ final class LatticeCtlE2ETests: XCTestCase {
         return Data(module)
     }
 
+    /// `lattice policy cid` prints the CID `child create` matches a module
+    /// by, and with `--entry` the spec's `wasmPolicies` entry naming it.
+    func testPolicyCidPrintsTheCIDASpecNamesAModuleBy() async throws {
+        let scratch = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lattice-node-e2e-policycid-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let module = Self.acceptAllPolicyModule(heapPage: 8)
+        let file = scratch.appendingPathComponent("rules.wasm")
+        try module.write(to: file)
+        let expected = try WasmPolicyModuleHeader(node: WasmPolicyModule(bytes: module)).rawCID
+
+        let bare = try await runKeyTool(["policy", "cid", file.path])
+        XCTAssertEqual(bare.trimmingCharacters(in: .whitespacesAndNewlines), expected)
+
+        let entry = try await runKeyTool(["policy", "cid", file.path, "--entry"])
+        let policy = try JSONDecoder().decode(WasmPolicyRef.self, from: Data(entry.utf8))
+        XCTAssertEqual(policy.moduleCID, expected)
+        XCTAssertEqual(policy.scope, .transaction)
+        XCTAssertEqual(policy.entrypoint, "lattice_validate_transaction")
+    }
+
     /// Nexus plus one hosted child, all through the CLI: the child created
     /// from a spec naming two WASM policies and a premine, only with every
     /// module the spec names and an account for the premine, and only once;
