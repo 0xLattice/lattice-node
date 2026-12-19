@@ -37,13 +37,17 @@ The detailed implementation map is in [docs/architecture.md](docs/architecture.m
 ```bash
 git clone https://github.com/0xLattice/lattice-node.git
 cd lattice-node
-swift build
+swift build -c release
+export PATH="$PWD/.build/release:$PATH"
 
-mkdir -p node-data
-swift run lattice init --root node-data
-swift run lattice up --root node-data       # the node, in the foreground
-swift run lattice status --root node-data   # from another shell
+lattice init --root ~/lattice
+lattice up --root ~/lattice       # the node, in the foreground
+lattice status --root ~/lattice   # from another shell
 ```
+
+A source build needs Swift 6.1 or newer, and `libsqlite3-dev` on Debian or
+Ubuntu. To install a release instead, see
+[Getting started](docs/getting-started.md).
 
 `lattice init` writes a flat `lattice.json`:
 
@@ -60,9 +64,9 @@ optional public-read port exposes only bounded GET routes.
 The daemon can also be run directly:
 
 ```bash
-swift run lattice-node \
-  --data-directory ./node-data/chains/Nexus \
-  --identity-key ./node-data/identity/Nexus.key \
+lattice-node \
+  --data-directory ~/lattice/chains/Nexus \
+  --identity-key ~/lattice/identity/Nexus.key \
   --listen-port 4001 \
   --rpc-port 8080 \
   --peer <public-key>@<host>:4001
@@ -71,11 +75,14 @@ swift run lattice-node \
 ## Host a child chain
 
 ```bash
-swift run lattice child create Nexus/Payments \
-  --root node-data \
+lattice child create Nexus/Payments \
+  --root ~/lattice \
   --reward 1000 \
   --block-time 10000
 ```
+
+For a first chain, launch under the public test chain `Nexus/testnet`
+([Child chains](docs/child-chains.md#your-first-chain-on-the-testnet)).
 
 This writes one child spec, appends `Nexus/Payments` to `hostedChains`, and
 tells a running host to host it, without a restart. The child genesis is built as a candidate from that
@@ -90,7 +97,7 @@ positive rewards before using it as a parent.
 ## Mine the tree
 
 The miner is a separate process, a client of the node's template and work
-routes. Its settings are its own file, `node-data/miner.json` (the node's
+routes. Its settings are its own file, `~/lattice/miner.json` (the node's
 `lattice.json` holds none):
 
 ```json
@@ -105,8 +112,8 @@ routes. Its settings are its own file, `node-data/miner.json` (the node's
 ```
 
 ```bash
-swift run lattice mine start --root node-data
-swift run lattice mine status --root node-data
+lattice mine start --root ~/lattice
+lattice mine status --root ~/lattice
 ```
 
 Every grind is checked against every hosted target. Configure a recipient for

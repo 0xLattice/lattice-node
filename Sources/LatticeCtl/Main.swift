@@ -23,7 +23,7 @@ struct LatticeCtl: AsyncParsableCommand {
             Init.self, Up.self, Down.self, Status.self,
             Identity.self, Key.self, Wipe.self, Mine.self, Tx.self, Child.self,
             Config.self, Apply.self, Restart.self, Logs.self, Pins.self, Tokens.self,
-            EmitSystemd.self, EmitLaunchd.self,
+            EmitSystemd.self, EmitLaunchd.self, Policy.self,
         ]
     )
 }

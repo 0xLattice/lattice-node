@@ -8,13 +8,15 @@ To write your own worker, see the [worker contract](mining-workers.md).
 
 ## Start mining
 
-1. Make a key to receive rewards, and note its address:
+1. Make a key to receive rewards, and note the `address` it prints:
 
    ```bash
-   lattice key generate --out ./wallet.json
+   lattice key generate --out ~/lattice/wallet.json
    ```
 
-2. Write `miner.json` in the node's root:
+2. Write `miner.json` in the node's root, with a recipient for every chain
+   the node hosts. For a node that hosts its own chain on the testnet
+   ([Child chains](child-chains.md#your-first-chain-on-the-testnet)):
 
    ```json
    {
@@ -22,7 +24,8 @@ To write your own worker, see the [worker contract](mining-workers.md).
      "workers": 2,
      "recipients": {
        "Nexus": "<address>",
-       "Nexus/Alpha": "<address>"
+       "Nexus/testnet": "<address>",
+       "Nexus/testnet/myapp-7f3c": "<address>"
      }
    }
    ```
@@ -30,12 +33,17 @@ To write your own worker, see the [worker contract](mining-workers.md).
 3. Start the miner:
 
    ```bash
-   lattice mine start --root /var/lib/lattice
-   lattice mine status --root /var/lib/lattice
+   lattice mine start --root ~/lattice
+   lattice mine status --root ~/lattice
    ```
 
 **A chain with no recipient burns its reward and fees.** List every chain
 you want paid for.
+
+**Mining settings live only in `miner.json`.** A `mine` section in
+`lattice.json`, from releases before mining was its own process, is no longer
+used: the node logs a warning, and the first time the miner starts it copies
+that section to `miner.json`. Edit `miner.json` from then on.
 
 | Command | Effect |
 |---|---|
@@ -48,6 +56,15 @@ you want paid for.
 Under systemd, `lattice emit-systemd` prints a `lattice-mine.service` unit
 when the root holds miner settings
 ([Running in production](operations.md#process-managers)).
+
+## What a CPU can mine
+
+The bundled CPU worker (`"worker": "cpu"`) needs no setup. Nexus's difficulty
+follows the whole network's hash rate, which GPUs set, so a CPU is very
+unlikely to find a Nexus block. A new child chain starts at the easiest
+target and adjusts toward its own block time, so a CPU does find its blocks,
+and the same search still counts for Nexus. To mine Nexus with a GPU, see
+[lattice.build/mine](https://lattice.build/mine/).
 
 ## miner.json
 

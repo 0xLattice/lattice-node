@@ -7,6 +7,64 @@ from its spec, and merged mining secures it.
 A chain is named by its path from Nexus, such as `Nexus/Alpha` or
 `Nexus/Alpha/Beta`.
 
+## Your first chain on the testnet
+
+From a synced node ([Getting started](getting-started.md)):
+
+```bash
+lattice key generate --out ~/lattice/wallet.json
+lattice child create Nexus/testnet/myapp-7f3c --root ~/lattice \
+  --reward 1000 --block-time 10000
+```
+
+Then give the miner a recipient for the new chain and its ancestors, in
+`~/lattice/miner.json`:
+
+```json
+{
+  "worker": "cpu",
+  "workers": 2,
+  "recipients": {
+    "Nexus": "<address>",
+    "Nexus/testnet": "<address>",
+    "Nexus/testnet/myapp-7f3c": "<address>"
+  }
+}
+```
+
+```bash
+lattice mine start --root ~/lattice
+lattice status --root ~/lattice
+```
+
+`status` shows the new chain as `awaitingGenesis` until its first block is
+mined, then `active`. A new chain starts at the easiest target and adjusts
+toward its block time, so a CPU worker is enough
+([What a CPU can mine](mining.md#what-a-cpu-can-mine)).
+
+A chain's name is its key in the parent's state (`child/myapp-7f3c` on
+`Nexus/testnet`), so pick one nobody else uses.
+
+## The testnet
+
+`Nexus/testnet` is the public test chain: an ordinary child chain of mainnet
+Nexus. The public test nodes in the
+[SDK's examples](https://github.com/0xLattice/lattice-sdk/blob/main/docs/getting-started.md),
+such as `https://ams.testnet.lattice.build`, serve it.
+
+- **Launching under it is free.** As for any child chain, there is no
+  deployment transaction and no approval.
+- **It is mined by merged mining.** Any miner whose node hosts it and lists a
+  recipient for it mines its blocks with the same search as Nexus.
+- **Its coin is its own.** Rewards on `Nexus/testnet`, and on chains beneath
+  it, are each chain's own coin, not NEX.
+
+To follow it, host it like any chain:
+
+```bash
+lattice child host Nexus/testnet --root ~/lattice
+```
+
 ## Create a chain
 
 ```bash
@@ -58,6 +116,74 @@ lattice child create Nexus/Alpha --root /var/lib/lattice --spec alpha-spec.json
   continue from the nonces used here.
 
 With `--node`, these files are read on the machine running `lattice`.
+
+### Add rules
+
+Rules are a WASM policy module that the spec names by its CID. A chain's
+rules are fixed at launch, so a chain with rules is a new path.
+
+1. **Build a module.** Start from
+   [Moniker's policy crate](https://github.com/adalinxx/moniker/tree/main/policy).
+   It needs Rust with the `wasm32-unknown-unknown` target:
+
+   ```bash
+   rustup target add wasm32-unknown-unknown
+   cd policy
+   cargo build --release --target wasm32-unknown-unknown
+   ```
+
+   The module is `target/wasm32-unknown-unknown/release/moniker_policy.wasm`.
+   Copy it beside your spec as `rules.wasm`.
+
+2. **Print its spec entry.** `lattice policy cid` gives the module's CID, the
+   one `child create` matches the file by, and with `--entry` the whole
+   `wasmPolicies` entry, after checking the module against the policy ABI:
+
+   ```bash
+   lattice policy cid rules.wasm --entry
+   ```
+
+   ```json
+   {
+     "abiVersion" : 1,
+     "entrypoint" : "lattice_validate_transaction",
+     "moduleCID" : "bafy...",
+     "scope" : "transaction"
+   }
+   ```
+
+   Add `--scope action` for a policy that judges each action instead.
+
+3. **Write the spec** with that entry. Every key is required; the other
+   values are what the `--reward` and `--block-time` flags write:
+
+   ```json
+   {
+     "maxNumberOfTransactionsPerBlock": 1000,
+     "maxStateGrowth": 1000000,
+     "maxBlockSize": 1000000,
+     "premine": 0,
+     "targetBlockTime": 10000,
+     "initialReward": 1000,
+     "halvingInterval": 1000000,
+     "halfLife": 100,
+     "wasmPolicies": [
+       {
+         "moduleCID": "<the CID from step 2>",
+         "abiVersion": 1,
+         "scope": "transaction",
+         "entrypoint": "lattice_validate_transaction"
+       }
+     ]
+   }
+   ```
+
+4. **Launch it**, and add the new path to `miner.json`:
+
+   ```bash
+   lattice child create Nexus/testnet/myrules-1a2b --root ~/lattice \
+     --spec spec.json --policy-module rules.wasm
+   ```
 
 ## Nested chains
 
