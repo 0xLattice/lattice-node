@@ -208,7 +208,7 @@ API and the remote operator listener.
 | `GET` | [`/api/block/latest`](api-reads-and-transactions.md#get-apiblocklatest) | yes | The tip block's summary |
 | `GET` | [`/api/block/:height-or-cid`](api-reads-and-transactions.md#get-apiblockheight-or-cid) | yes | One block |
 | `GET` | [`/api/blocks`](api-reads-and-transactions.md#get-apiblocks) | yes | A page of blocks, newest first |
-| `GET` | [`/api/headers`](api-reads-and-transactions.md#get-apiheaders) | yes | A block and its ancestors, with the proofs of their work |
+| `GET` | [`/api/headers`](api-reads-and-transactions.md#get-apiheaders) | yes | A block and its ancestors, with proofs of their work |
 | `GET` | [`/api/block/:cid/transactions`](api-reads-and-transactions.md#get-apiblockcidtransactions) | yes | A page of a block's transactions |
 | `GET` | [`/api/block/:cid/children`](api-reads-and-transactions.md#get-apiblockcidchildren) | yes | The child blocks a block commits |
 | `GET` | [`/api/transaction/:cid`](api-reads-and-transactions.md#get-apitransactioncid) | yes | A transaction's actions and where it was included |

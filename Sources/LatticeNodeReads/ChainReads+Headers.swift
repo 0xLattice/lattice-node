@@ -6,39 +6,31 @@ import LatticeNodeStore
 
 extension ChainReads {
     /// The block `cid` and its ancestors, at most `limit` of them, newest
-    /// first, each with the proofs this node credited it for: what a peer is
-    /// sent for the same blocks (`getAncestors`), for a reader that checks a
-    /// chain's work itself. Read from this node's own header records, so a
-    /// block whose body it does not keep is answered for too. Nil when this
-    /// chain has not accepted `cid`.
-    public func blockHeaders(from cid: String, limit: Int) async -> BlockHeadersPage? {
+    /// first, each with proofs of its work this node credited it for, at most
+    /// `maximumProofsPerHeader`: for a reader that checks a chain's work
+    /// itself, as a peer does with the answer to `getAncestors`. A block
+    /// whose body this node does not keep is answered for from its header
+    /// record. Each block is read as it is reached, so what is read is what
+    /// is answered. Nil when this chain has not accepted `cid`; throws when
+    /// the store cannot be read.
+    public func blockHeaders(from cid: String, limit: Int) async throws -> BlockHeadersPage? {
         guard await accepted(cid) else { return nil }
         let limit = min(max(limit, 1), Self.maximumHeadersPage)
-        var blocks: [(cid: String, bytes: Data)] = []
+        var headers: [BlockHeadersPage.Header] = []
         var next: String? = cid
-        while let current = next, blocks.count < limit {
+        while let current = next, headers.count < limit {
             // Checked against its CID, as all a node hands on is.
             guard let bytes = await storage.blockNodeBytes(current),
                   let block = _contentBoundBlock(cid: current, data: bytes) else {
                 next = nil
                 break
             }
-            blocks.append((current, bytes))
+            let proofs = try storage.store.savedProofs(
+                at: chainPath, for: [current], atMost: Self.maximumProofsPerHeader
+            )[current] ?? []
+            headers.append(.init(hash: current, block: bytes, proofs: try proofs.map { try $0.serialize() }))
             next = block.parent?.rawCID
         }
-        guard !blocks.isEmpty, let saved = try? storage.store.savedProofs(at: chainPath, for: blocks.map(\.cid)) else { return nil }
-        var headers: [BlockHeadersPage.Header] = []
-        var size = 0
-        for (cid, bytes) in blocks {
-            let proofs = (saved[cid] ?? []).compactMap { try? $0.serialize() }
-            size += proofs.reduce(bytes.count) { $0 + $1.count }
-            // The first is always answered, whatever it holds.
-            if size > Self.maximumHeadersPageBytes, !headers.isEmpty {
-                next = cid
-                break
-            }
-            headers.append(.init(hash: cid, block: bytes, proofs: proofs))
-        }
-        return BlockHeadersPage(headers: headers, next: next)
+        return headers.isEmpty ? nil : BlockHeadersPage(headers: headers, next: next)
     }
 }

@@ -308,8 +308,10 @@ func addPublicReadRoutes<Context: RequestContext>(
         guard let from = request.uri.queryParameters["from"].map(String.init), isPlausibleCID(from) else {
             throw HTTPError(.badRequest)
         }
-        let limit = try explorerParseLimit(request, defaultValue: 25, cap: ChainReads.maximumHeadersPage)
-        guard let page = await service.blockHeaders(from: from, limit: limit) else {
+        let limit = try explorerParseLimit(
+            request, defaultValue: ChainReads.maximumHeadersPage, cap: ChainReads.maximumHeadersPage
+        )
+        guard let page = try await service.blockHeaders(from: from, limit: limit) else {
             throw HTTPError(.notFound)
         }
         // A block may gain proofs, and this node may let old headers go.

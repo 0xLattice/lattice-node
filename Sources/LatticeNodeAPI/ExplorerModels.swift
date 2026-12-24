@@ -136,7 +136,7 @@ public struct ExplorerBlocksPage: Codable, Sendable, Equatable {
 }
 
 /// `GET /api/headers`: a block and its ancestors, newest first, each with
-/// the proofs of its work. `next` is the `from` of the next (older) page;
+/// proofs of its work. `next` is the `from` of the next (older) page;
 /// nil after a genesis, or where this node holds no older header.
 public struct BlockHeadersPage: Codable, Sendable, Equatable {
     public struct Header: Codable, Sendable, Equatable {
@@ -144,9 +144,9 @@ public struct BlockHeadersPage: Codable, Sendable, Equatable {
         public let hash: String
         /// The block node's canonical bytes, in base64.
         public let block: Data
-        /// Each `ChildBlockProof` this node credited the block for, in its
-        /// canonical bytes, base64. Empty on Nexus, whose blocks carry their
-        /// own work.
+        /// `ChildBlockProof`s this node credited the block for, a few at
+        /// most, in their canonical bytes, base64: each proves its work alone.
+        /// Empty on Nexus, whose blocks carry their own work.
         public let proofs: [Data]
 
         public init(hash: String, block: Data, proofs: [Data]) {

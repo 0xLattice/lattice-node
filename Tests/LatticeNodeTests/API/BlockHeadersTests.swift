@@ -9,6 +9,8 @@ import cashew
 import LatticeNodeAPI
 @testable import LatticeNodeDaemon
 @testable import LatticeNodeReads
+import LatticeNodeNet
+@testable import LatticeNodeStore
 
 /// `GET /api/headers`: a reader with nothing but the answer checks that the
 /// work a child chain's blocks state was done.
@@ -63,7 +65,9 @@ final class BlockHeadersTests: XCTestCase {
                     XCTAssertFalse(header.proofs.isEmpty, "block \(block.height) has its proof")
                     for bytes in header.proofs {
                         let proof = try XCTUnwrap(ChildBlockProof.deserialize(bytes))
-                        XCTAssertNoThrow(try proof.verifySecuringWork(child: block, chainPath: Self.alpha).get())
+                        // Not only well formed: its hash meets the block's target.
+                        let evidence = try proof.verifySecuringWork(child: block, chainPath: Self.alpha).get()
+                        XCTAssertNotNil(evidence.contribution)
                     }
                     heights.append(block.height)
                     expected = block.parent?.rawCID ?? ""
@@ -73,6 +77,10 @@ final class BlockHeadersTests: XCTestCase {
             }
             XCTAssertEqual(heights, Array((0...heights[0]).reversed()))
             XCTAssertGreaterThanOrEqual(heights[0], 4)
+
+            // However many are asked for, a page is no longer than its cap.
+            let (_, most) = try await page("chainPath=Nexus/Alpha&limit=1000&from=\(tip)")
+            XCTAssertEqual(most?.headers.count, min(ChainReads.maximumHeadersPage, heights.count))
 
             // Nexus's own carry their work themselves.
             let (_, own) = try await page("from=\(nexusTip)&limit=1")
@@ -92,5 +100,44 @@ final class BlockHeadersTests: XCTestCase {
                 XCTAssertEqual(answered, status, query)
             }
         }
+    }
+
+    /// A block credited for many grinds costs a reader, and the node, a few proofs.
+    func testABlockWithManyProofsIsAnsweredWithAFew() async throws {
+        let node = try testNode(keyByte: 0xe2) {
+            try NodeConfiguration(
+                chainPath: ["Nexus"], storagePath: $0.storagePath, privateKeyHex: $0.privateKeyHex,
+                listenPort: $0.listenPort, rpcPort: $0.rpcPort,
+                hostedChildren: [Self.alpha], childSpecs: [Self.alpha: Self.spec]
+            )
+        }
+        let (runtime, storage) = try await start(node)
+        addTeardownBlock { await runtime.stop() }
+        let reads = try XCTUnwrap(runtime.levelReads[Self.alpha])
+        try await eventually("Alpha has a block") {
+            _ = try await runtime.mineBlock()
+            return (await reads.readSnapshot().height ?? 0) >= 1
+        }
+        let snapshot = await reads.readSnapshot()
+        let tip = try XCTUnwrap(snapshot.tipCID)
+        // The same evidence under other roots: a row is read back by what it names, not checked again.
+        let database = try NodeSQLite(path: runtime.configuration.storagePath.appendingPathComponent("state.db").path)
+        for n in 0..<50 {
+            _ = try database.execute(
+                "INSERT INTO child_proofs (chain, child_id, root, entries) SELECT chain, child_id, ?1, entries FROM child_proofs WHERE child_id = (SELECT id FROM blocks WHERE cid = ?2) LIMIT 1",
+                params: [.text(_standardCID(of: Data("grind \(n)".utf8))), .text(tip)]
+            )
+        }
+        XCTAssertGreaterThan(try storage.store.savedProofs(at: Self.alpha, for: [tip])[tip]?.count ?? 0, 50)
+        let answer = try await reads.blockHeaders(from: tip, limit: 2)
+        XCTAssertEqual(answer?.headers.first?.proofs.count, ChainReads.maximumProofsPerHeader)
+        XCTAssertEqual(answer?.headers.count, 2, "its parent is still answered")
+
+        // A store that cannot be read is a fault, never "no such block".
+        _ = try database.execute("DROP TABLE child_proofs")
+        do {
+            _ = try await reads.blockHeaders(from: tip, limit: 1)
+            XCTFail("a store fault is thrown")
+        } catch {}
     }
 }

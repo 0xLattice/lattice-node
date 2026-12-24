@@ -88,7 +88,11 @@ extension NodeStore {
     /// left out and deleted: this node serves the block without it, and
     /// takes a good copy again only if a peer re-sends it while the block
     /// still waits for proof (a block already credited is not re-written).
-    package nonisolated func savedProofs(at path: ChainPath, for children: [String]) throws -> [String: [ChildBlockProof]] {
+    ///
+    /// `atMost` bounds the rows of one read: for one block, its proofs.
+    package nonisolated func savedProofs(
+        at path: ChainPath, for children: [String], atMost: Int? = nil
+    ) throws -> [String: [ChildBlockProof]] {
         var proofs: [String: [ChildBlockProof]] = [:]
         guard path.count > 1, ChainAddress(path) != nil else { return proofs }
         var bad: [(child: String, root: String)] = []
@@ -99,7 +103,7 @@ extension NodeStore {
             let marks = (2...(chunk.count + 1)).map { "?\($0)" }.joined(separator: ", ")
             for row in try reads.rows(
                 from: "child_proofs",
-                "SELECT b.cid AS child, p.root AS root, p.entries AS entries FROM blocks b JOIN child_proofs p ON p.chain = ?1 AND p.child_id = b.id WHERE b.cid IN (\(marks)) ORDER BY child, root",
+                "SELECT b.cid AS child, p.root AS root, p.entries AS entries FROM blocks b JOIN child_proofs p ON p.chain = ?1 AND p.child_id = b.id WHERE b.cid IN (\(marks)) ORDER BY child, root\(atMost.map { " LIMIT \($0)" } ?? "")",
                 params: [.text(path.joined(separator: "/"))] + chunk.map { .text($0) }
             ) {
                 if let saved = try savedProof(row, at: path) {

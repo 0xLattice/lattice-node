@@ -39,11 +39,13 @@ public struct ChainReads: Sendable {
     /// root), and the list is billed as a cheap read: a page stays small.
     public static let maximumExplorerBlocksPage = 25
 
-    /// The most headers one page of `blockHeaders` holds, and the bytes past
-    /// which it takes no more: a header with its proofs is about 8 KB, but
-    /// one may carry many proofs.
-    public static let maximumHeadersPage = 100
-    package static let maximumHeadersPageBytes = 2 << 20
+    /// The most headers one page of `blockHeaders` holds: billed as a cheap
+    /// read too, and about as dear as a page of blocks.
+    public static let maximumHeadersPage = 25
+    /// The most proofs answered for one header. Each proves the block's work
+    /// alone, and a block on an easy target may have been credited for any
+    /// number.
+    package static let maximumProofsPerHeader = 4
 
     package static func boundedExplorerLimit(_ limit: Int) -> Int {
         min(max(limit, 0), maximumExplorerPageLimit)
