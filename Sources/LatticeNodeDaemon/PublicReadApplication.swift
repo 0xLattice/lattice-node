@@ -298,6 +298,28 @@ func addPublicReadRoutes<Context: RequestContext>(
             context: context
         )
     }
+    // A chain's headers with the proofs of their work, for a reader that
+    // checks the work itself.
+    router.get("api/headers") { request, context in
+        let service = try byPath(request)
+        guard explorerChainPathAllows(request, own: service.explorerChainPath()) else {
+            throw HTTPError(.notFound)
+        }
+        guard let from = request.uri.queryParameters["from"].map(String.init), isPlausibleCID(from) else {
+            throw HTTPError(.badRequest)
+        }
+        let limit = try explorerParseLimit(request, defaultValue: 25, cap: ChainReads.maximumHeadersPage)
+        guard let page = await service.blockHeaders(from: from, limit: limit) else {
+            throw HTTPError(.notFound)
+        }
+        // A block may gain proofs, and this node may let old headers go.
+        return try jsonCached(
+            page,
+            cacheControl: statusCacheControl,
+            request: request,
+            context: context
+        )
+    }
     router.get("api/block/:id") { request, context in
         let service = try byPath(request)
         guard explorerChainPathAllows(request, own: service.explorerChainPath()) else {
