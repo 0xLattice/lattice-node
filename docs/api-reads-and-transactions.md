@@ -336,6 +336,49 @@ hold is left out, so a page can have fewer rows than `limit`.
 **Errors**: `400` for a non-numeric `before`, or a non-numeric or
 non-positive `limit`; `404` for a chain this node does not host.
 
+### `GET /api/headers`
+
+A block and its ancestors, newest first, each with proofs of its work, for a
+reader that checks a chain's work itself without joining the network.
+
+**Request**
+
+| Parameter | In | Meaning |
+|---|---|---|
+| `from` | query | The CID of the newest block to list. |
+| `limit` | query | Optional. Defaults to 25, the most. |
+| `chainPath` | query | Optional. The chain; Nexus when omitted. |
+
+**Response**
+
+```json
+{"headers": [{"hash": "<cid>", "block": "<base64>", "proofs": ["<base64>"]}],
+ "next": "<cid>"}
+```
+
+| Field | Type | Meaning |
+|---|---|---|
+| `headers` | array | One entry per block, each the parent of the one before. |
+| `headers[].hash` | string | The block's CID: the CID of `block`. |
+| `headers[].block` | base64 string | The block node's canonical DAG-CBOR. |
+| `headers[].proofs` | array of base64 strings | Up to 4 of the `ChildBlockProof`s this node credited the block for, as [`POST /child-blocks`](api-operator.md#post-child-blocks) takes them. Each proves the block's work alone. Empty on Nexus. |
+| `next` | string, optional | The `from` for the next, older page. Omitted after a genesis, or where this node holds no older header. |
+
+A list whose last block still names a `parent` did not reach the genesis.
+
+**What it proves.** A reader hashes `block` to its CID, follows each parent,
+and checks the work: a Nexus block's by its own hash against its `target`,
+a child block's with one of its proofs, for the chain's path. In lattice-sdk,
+`verifyChildBlockProof` must answer `ok` **and** `evidence.work`: `ok` alone
+says that the proof commits to the block, not that its hash meets the
+block's `target`. That shows the work each block's `target` states was done. It does not
+show that the block is valid, or that no heavier chain exists.
+
+**Errors**: `400` for a missing `from`, one that is not a CID, or a
+non-numeric or non-positive `limit`; `404` for a block this chain has not
+accepted here, or a chain this node does not host; `500` when this node's
+store cannot be read.
+
 ### `GET /api/block/:cid/transactions`
 
 A page of a block's transactions, in block order.

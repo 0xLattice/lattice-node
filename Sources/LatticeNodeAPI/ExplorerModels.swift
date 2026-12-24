@@ -135,6 +135,36 @@ public struct ExplorerBlocksPage: Codable, Sendable, Equatable {
     }
 }
 
+/// `GET /api/headers`: a block and its ancestors, newest first, each with
+/// proofs of its work. `next` is the `from` of the next (older) page;
+/// nil after a genesis, or where this node holds no older header.
+public struct BlockHeadersPage: Codable, Sendable, Equatable {
+    public struct Header: Codable, Sendable, Equatable {
+        /// The block's CID: the hash of `block`.
+        public let hash: String
+        /// The block node's canonical bytes, in base64.
+        public let block: Data
+        /// `ChildBlockProof`s this node credited the block for, a few at
+        /// most, in their canonical bytes, base64: each proves its work alone.
+        /// Empty on Nexus, whose blocks carry their own work.
+        public let proofs: [Data]
+
+        public init(hash: String, block: Data, proofs: [Data]) {
+            self.hash = hash
+            self.block = block
+            self.proofs = proofs
+        }
+    }
+
+    public let headers: [Header]
+    public let next: String?
+
+    public init(headers: [Header], next: String?) {
+        self.headers = headers
+        self.next = next
+    }
+}
+
 public struct ExplorerTransactionSummary: Codable, Sendable, Equatable {
     public let txCID: String
     public let signers: [String]
