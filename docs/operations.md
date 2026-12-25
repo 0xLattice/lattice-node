@@ -273,6 +273,11 @@ Notes for specific upgrades:
     answers a chain's headers with the proofs of their work, for a reader
     that checks the work itself.
   - `lattice --version` prints the version.
+  - A node with `state` set to `recent` names the block of a recent
+    transaction in `GET /api/transaction/{cid}`. Before, on a long chain it
+    named none, so a client waiting for its transaction to be mined, such as
+    the SDK's `connect`, waited until it timed out. A node that serves
+    public reads with that setting should upgrade.
 - **Per-chain `peers`.** Releases before chains had their own peer lists
   read `peers` only as an array and refuse the keyed form. Before going back
   to one, rewrite `peers` as Nexus's array.

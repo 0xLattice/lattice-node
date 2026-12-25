@@ -481,11 +481,13 @@ the chain the transaction names.
 
 The answer follows reorganizations: it is read from the current canonical
 chain each time and cached for 3 seconds, never as immutable. Nothing is
-indexed. The node finds the block by searching the canonical post-states
-for the first one in which the first signer's next nonce passed the
-transaction's (at most about 64 account reads), then confirms that block's
-transaction list holds the CID, since a rival transaction at the same nonce
-moves the nonce too.
+indexed. The node finds the block by searching the canonical post-states,
+back from the tip, for the first one in which the first signer's next nonce
+passed the transaction's (a few account reads for a recent transaction, at
+most about 128), then confirms that block's transaction list holds the CID,
+since a rival transaction at the same nonce moves the nonce too. A node that
+keeps only recent states ([Storage](storage.md#state)) may not name the block
+of an older transaction.
 
 **Errors**: `400` for a value that is not a CID; `404` for a transaction
 whose content this node does not hold, or a chain it does not host.
