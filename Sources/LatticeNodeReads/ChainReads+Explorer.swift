@@ -314,12 +314,16 @@ extension ChainReads {
     /// time, with no index: every signer's next-expected nonce only ever rises
     /// along the canonical chain, and executing this transaction is what moves
     /// its first signer's past `body.nonce`. So the block is the lowest height
-    /// whose post-state nonce exceeds it (a binary search: at most ~64 account
-    /// reads), and the transaction is included only if that block's
-    /// transaction list holds its CID — a rival at the same nonce moves the
-    /// nonce too. Nil when it is not in this chain's canonical executed
-    /// chain, or the content needed to tell is not held here. Reorg-correct by
-    /// construction: only the current canonical chain is read.
+    /// whose post-state nonce exceeds it, and the transaction is included only
+    /// if that block's transaction list holds its CID — a rival at the same
+    /// nonce moves the nonce too. The search steps back from the tip, doubling
+    /// each step, then halves the last one: a recent transaction takes a few
+    /// account reads of recent states, any other at most ~128. A state that
+    /// cannot be read is taken as older than the ones that can, so a node that
+    /// keeps only recent states answers for their blocks. Nil when it is not
+    /// in this chain's canonical executed chain, or the content needed to tell
+    /// is not held here. Reorg-correct by construction: only the current
+    /// canonical chain is read.
     package func canonicalInclusion(
         cid: String,
         body: TransactionBody,
@@ -331,17 +335,28 @@ extension ChainReads {
               tipNonce > body.nonce else {
             return nil
         }
-        // Invariant: nonce(high) > body.nonce; nonce(low - 1) <= body.nonce.
+        func passed(_ height: UInt64) async -> Bool {
+            guard let cid = await canonicalCID(height), let block = await blockNode(cid: cid),
+                  let nonce = await Self.nextNonce(of: signer, in: block, fetcher: fetcher) else { return false }
+            return nonce > body.nonce
+        }
+        // Invariant: nonce(high) > body.nonce; nonce(low - 1) <= body.nonce,
+        // or could not be read.
         var low: UInt64 = 0
         var high = tipBlock.height
+        var step: UInt64 = 1
+        while high > 0 {
+            let earlier = high > step ? high - step : 0
+            guard await passed(earlier) else {
+                low = earlier + 1
+                break
+            }
+            high = earlier
+            step *= 2
+        }
         while low < high {
             let middle = low + (high - low) / 2
-            guard let middleCID = await canonicalCID(middle),
-                  let middleBlock = await blockNode(cid: middleCID),
-                  let nonce = await Self.nextNonce(of: signer, in: middleBlock, fetcher: fetcher) else {
-                return nil
-            }
-            if nonce > body.nonce { high = middle } else { low = middle + 1 }
+            if await passed(middle) { high = middle } else { low = middle + 1 }
         }
         guard let blockCID = await canonicalCID(high),
               let block = await block(cid: blockCID),

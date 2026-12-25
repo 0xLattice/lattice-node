@@ -19,6 +19,7 @@ struct LatticeCtl: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "lattice",
         abstract: "Bring up and operate a multi-chain Lattice host.",
+        version: LatticeNodeVersion.current,
         subcommands: [
             Init.self, Up.self, Down.self, Status.self,
             Identity.self, Key.self, Wipe.self, Mine.self, Tx.self, Child.self,

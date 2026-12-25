@@ -14,7 +14,8 @@ import LatticeNodeAPI
 /// block's name, what executions read and create under the chain's.
 final class RetentionRulesTests: XCTestCase {
     private func host(
-        keyByte: UInt8, peers: [PeerEndpoint] = [], storageDirectory reused: URL? = nil, state: StateRetention = .all
+        keyByte: UInt8, peers: [PeerEndpoint] = [], storageDirectory reused: URL? = nil, state: StateRetention = .all,
+        stateWindow: UInt64? = nil
     ) throws -> TestNode {
         try testNode(keyByte: keyByte, peers: peers, reusing: reused) {
             try NodeConfiguration(
@@ -24,7 +25,8 @@ final class RetentionRulesTests: XCTestCase {
                 listenPort: $0.listenPort,
                 rpcPort: $0.rpcPort,
                 webSocket: .off,
-                state: state
+                state: state,
+                stateWindows: FinalityWindows(all: stateWindow)
             )
         }
     }
@@ -293,5 +295,33 @@ final class RetentionRulesTests: XCTestCase {
         await storage.releaseBody("second")
         let gone = await storage.volume(shared.rawCID)
         XCTAssertNil(gone)
+    }
+
+    /// A node that keeps only recent states names the block of a transaction
+    /// mined within them, however long its chain is, and names none for one
+    /// mined before them.
+    func testARecentStateNodeNamesTheBlockOfARecentTransaction() async throws {
+        let node = try host(keyByte: 0x84, state: .recent, stateWindow: 4)
+        let storage = try await NodeStorage.openWhenFree(configuration: node.configuration)
+        let runtime = try await NodeRuntime.start(
+            storage: storage, configuration: node.configuration, overlay: node.overlay
+        )
+        // Each block's transaction is a new signer's, so each has its own state.
+        var mined: [(transaction: String, block: String)] = []
+        for _ in 0..<16 {
+            let cid = try await runtime.submitTransaction(
+                SubmitTransactionRequest(transaction: try transaction())
+            ).transactionCID
+            mined.append((cid, try await mine(runtime)))
+        }
+        for index in [15, 14, 13] {
+            let read = await runtime.reads.explorerTransaction(cid: mined[index].transaction)
+            XCTAssertEqual(read?.blockHash, mined[index].block)
+            XCTAssertEqual(read?.blockHeight, UInt64(index + 1))
+        }
+        let old = await runtime.reads.explorerTransaction(cid: mined[1].transaction)
+        XCTAssertNotNil(old)
+        XCTAssertNil(old?.blockHeight)
+        await runtime.stop()
     }
 }
