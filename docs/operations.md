@@ -264,6 +264,15 @@ Notes for specific upgrades:
   Run 7.0.1, not 7.0.0. A 7.0.0 node also accepts, unverified, a signature
   under a key of any other type; 7.0.1 refuses the block that carries one,
   as every release before 7.0.0 does.
+- **7.1.0.** Same consensus rules and store as 7.0.1, so upgrading is
+  optional and a node can go back to 7.0.1.
+  - `lattice policy cid` prints a WASM policy module's CID, or with
+    `--entry` its `wasmPolicies` entry for a chain's spec
+    ([Add rules](child-chains.md#add-rules)).
+  - [`GET /api/headers`](api-reads-and-transactions.md#get-apiheaders)
+    answers a chain's headers with the proofs of their work, for a reader
+    that checks the work itself.
+  - `lattice --version` prints the version.
 - **Per-chain `peers`.** Releases before chains had their own peer lists
   read `peers` only as an array and refuse the keyed form. Before going back
   to one, rewrite `peers` as Nexus's array.
