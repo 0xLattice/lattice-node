@@ -278,6 +278,12 @@ Notes for specific upgrades:
     named none, so a client waiting for its transaction to be mined, such as
     the SDK's `connect`, waited until it timed out. A node that serves
     public reads with that setting should upgrade.
+- **7.1.1.** Same consensus rules and store as 7.1.0. On 7.1.0, a node with
+  `state` set to `recent` takes up to about a minute to answer
+  `GET /api/transaction/{cid}` for a transaction older than the states it
+  keeps, since it asks peers for each older state in turn. 7.1.1 asks once,
+  as 7.0.1 did. A node that serves public reads with that setting should run
+  7.1.1, not 7.1.0.
 - **Per-chain `peers`.** Releases before chains had their own peer lists
   read `peers` only as an array and refuse the keyed form. Before going back
   to one, rewrite `peers` as Nexus's array.

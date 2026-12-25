@@ -322,6 +322,30 @@ final class RetentionRulesTests: XCTestCase {
         let old = await runtime.reads.explorerTransaction(cid: mined[1].transaction)
         XCTAssertNotNil(old)
         XCTAssertNil(old?.blockHeight)
+
+        // An ask peers cannot answer takes seconds: one read makes at most one.
+        let counting = CountingFetcher(inner: storage)
+        let resolved = try await runtime.reads.transaction(cid: mined[1].transaction)?.body.resolve(fetcher: storage).node
+        let body = try XCTUnwrap(resolved)
+        let inclusion = await runtime.reads.canonicalInclusion(cid: mined[1].transaction, body: body, fetcher: counting)
+        XCTAssertNil(inclusion)
+        let misses = await counting.misses
+        XCTAssertEqual(misses, 1)
         await runtime.stop()
+    }
+}
+
+/// Counts what `inner` could not answer.
+private actor CountingFetcher: Fetcher {
+    let inner: any Fetcher
+    private(set) var misses = 0
+
+    init(inner: any Fetcher) { self.inner = inner }
+
+    func fetch(rawCid: String) async throws -> Data {
+        do { return try await inner.fetch(rawCid: rawCid) } catch {
+            misses += 1
+            throw error
+        }
     }
 }

@@ -335,9 +335,15 @@ extension ChainReads {
               tipNonce > body.nonce else {
             return nil
         }
+        // Asking peers for a state none of them gives takes seconds, so after
+        // the first such state the search reads only what is held here.
+        var states = fetcher
         func passed(_ height: UInt64) async -> Bool {
-            guard let cid = await canonicalCID(height), let block = await blockNode(cid: cid),
-                  let nonce = await Self.nextNonce(of: signer, in: block, fetcher: fetcher) else { return false }
+            guard let cid = await canonicalCID(height), let block = await blockNode(cid: cid) else { return false }
+            guard let nonce = await Self.nextNonce(of: signer, in: block, fetcher: states) else {
+                states = storage
+                return false
+            }
             return nonce > body.nonce
         }
         // Invariant: nonce(high) > body.nonce; nonce(low - 1) <= body.nonce,
