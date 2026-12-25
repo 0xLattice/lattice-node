@@ -202,6 +202,8 @@ API and the remote operator listener.
 | `GET` | [`/api/chain/info`](api-reads-and-transactions.md#get-apichaininfo) | yes | A chain's tip, and this node's submit and fee policy |
 | `GET` | [`/api/chain/spec`](api-reads-and-transactions.md#get-apichainspec) | yes | The chain's spec |
 | `GET` | [`/api/chain/genesis`](api-reads-and-transactions.md#get-apichaingenesis) | yes | The genesis CID |
+| `GET` | [`/api/supply`](api-reads-and-transactions.md#get-apisupply) | yes | Issued, premine and maximum supply from the reward schedule |
+| `GET` | [`/api/supply/issued`, `/api/supply/max`](api-reads-and-transactions.md#get-apisupplyissued-and-get-apisupplymax) | yes | The same figures as bare numbers |
 | `GET` | [`/api/peers`](api-reads-and-transactions.md#get-apipeers) | yes | How many peers serve the chain |
 | `GET` | [`/api/state/account/:addr`](api-reads-and-transactions.md#get-apistateaccountaddr) | yes | An account's balance and next nonce at the tip |
 | `GET` | [`/accounts/:owner`](api-reads-and-transactions.md#get-accountsowner) | yes | An account's balance and next nonce at a given block |

@@ -156,6 +156,45 @@ For a chain's own first block, read `genesisHash` from
 
 **Errors**: `404` for a chain this node does not host.
 
+### `GET /api/supply`
+
+A chain's coin issuance at its executed tip, computed from the reward
+schedule of the spec the tip carries (`initialReward`, `halvingInterval`,
+`premine`). Amounts are integer base units; the protocol has no decimal
+places.
+
+**Request**: optional `chainPath` query value.
+
+**Response**
+
+| Field | Type | Meaning |
+|---|---|---|
+| `chain` | array of strings | The chain's path. |
+| `height` | decimal string | The executed tip's height. |
+| `tipCID` | string | The executed tip. |
+| `premine` | decimal string | What the genesis minted: `premineAmount`. |
+| `issued` | decimal string | The premine plus the scheduled block reward of every height from 1 through `height`. The genesis mints only its premine. |
+| `maxSupply` | decimal string | The premine plus every block reward from height 1 until the reward reaches 0. |
+| `nextBlockReward` | decimal string | The block reward at `height + 1`. |
+
+**`issued` is an upper bound.** A block with no reward recipient burns its
+reward and fees, and that is not subtracted. Coin locked in deposit state
+is counted. Nothing is indexed: every figure follows from the spec and the
+tip's height.
+
+For Nexus, `maxSupply` is `1838361518024`: the full schedule,
+`halvingInterval × (2^21 − 1)`, less the one reward the genesis's slot
+never pays.
+
+**Errors**: `404` for a chain this node does not host, or one with no
+executed tip.
+
+### `GET /api/supply/issued` and `GET /api/supply/max`
+
+`issued` and `maxSupply` from [`GET /api/supply`](#get-apisupply), each as a
+bare decimal number in a `text/plain` body, for coin trackers and exchanges
+that read one number from a URL. Same request and errors.
+
 ### `GET /api/peers`
 
 The chain's current peer count: the open sessions that serve it.

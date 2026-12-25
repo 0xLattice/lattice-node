@@ -657,6 +657,17 @@ extension ChainReads {
         )
     }
 
+    /// The chain's issuance at its executed tip (`ExplorerSupply`), from the
+    /// spec the tip block carries; nil with no executed tip.
+    public func explorerSupply() async -> ExplorerSupply? {
+        guard let tip = await tip().tipCID,
+              let block = await blockNode(cid: tip),
+              let spec = try? await block.spec.resolve(fetcher: storage).node else {
+            return nil
+        }
+        return ExplorerSupply(spec: spec, height: block.height, tipCID: tip, chain: chainPath)
+    }
+
     public func explorerChainGenesis() async -> ExplorerChainGenesis {
         ExplorerChainGenesis(
             genesisHash: await tip().nexusGenesisCID
@@ -705,3 +716,36 @@ extension ExplorerProjectedBlock {
 /// child block: built once for the newest tip asked about, concurrent askers
 /// sharing the build. One tip is held; any other tip replaces it (fork
 /// choice is by work, so a lower tip can be the newer one).
+
+public extension ExplorerSupply {
+    /// Issuance at `height` from `spec`'s reward schedule (spec §10). The
+    /// genesis mints only its premine, so block rewards count from height 1.
+    /// Sums saturate at `UInt64.max` rather than wrap: a spec is
+    /// content-addressed, and an extreme one must not trap a read.
+    init(spec: ChainSpec, height: UInt64, tipCID: String, chain: [String]) {
+        let premine = spec.premineAmount()
+        self.init(
+            chain: chain,
+            height: height,
+            tipCID: tipCID,
+            premine: premine,
+            issued: Self.saturatingSum(premine, Self.blockRewards(spec, through: height)),
+            maxSupply: Self.saturatingSum(premine, Self.blockRewards(spec, through: .max)),
+            nextBlockReward: height == .max ? 0 : spec.rewardAtBlock(height + 1)
+        )
+    }
+
+    /// The rewards of heights 1 through `height`.
+    private static func blockRewards(_ spec: ChainSpec, through height: UInt64) -> UInt64 {
+        guard height > 0 else { return 0 }
+        // `totalRewards(upToBlock: n)` sums heights 0..<n and saturates.
+        let fromGenesis = spec.totalRewards(upToBlock: height == .max ? .max : height + 1)
+        guard fromGenesis != .max else { return .max }
+        return fromGenesis - spec.rewardAtBlock(0)
+    }
+
+    private static func saturatingSum(_ a: UInt64, _ b: UInt64) -> UInt64 {
+        let (sum, overflow) = a.addingReportingOverflow(b)
+        return overflow ? .max : sum
+    }
+}

@@ -219,8 +219,12 @@ lattice wipe --root /var/lib/lattice    # keeps identity, configuration, specs a
 systemctl start lattice-tree lattice-mine
 ```
 
-Nexus's genesis is recreated from the release. Child chains are synced from
-their peers, or mined again from their specs.
+Nexus's genesis is recreated from the release, and every block after it
+comes from peers. A wipe therefore costs only this node's time while other
+nodes still hold and serve the chain: upgrade nodes one at a time, each
+reaching the tip before the next is wiped, and never wipe every node that
+holds a chain. A child chain no peer holds can only be mined again from its
+spec.
 
 Notes for specific upgrades:
 
