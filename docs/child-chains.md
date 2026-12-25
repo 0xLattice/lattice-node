@@ -57,7 +57,7 @@ such as `https://ams.testnet.lattice.build`, serve it.
 - **It is mined by merged mining.** Any miner whose node hosts it and lists a
   recipient for it mines its blocks with the same search as Nexus.
 - **Its coin is its own.** Rewards on `Nexus/testnet`, and on chains beneath
-  it, are each chain's own coin, not NX.
+  it, are each chain's own coin, not NEX.
 
 To follow it, host it like any chain:
 
