@@ -57,6 +57,10 @@ package enum StatePaths {
     /// is what differs, and one row is read for each node written.
     ///
     /// A node of `root` that is not loaded is read from `source` by CID.
+    ///
+    /// A state deep enough is finished on another thread while this one
+    /// waits (`deep`), so `rows` and `source` must not need a lock the
+    /// caller holds.
     package static func move(
         _ rows: some Rows, to root: any Header, source: (String) throws -> Data?
     ) throws -> [Change] {
@@ -82,7 +86,7 @@ package enum StatePaths {
             guard trie else {
                 let place = path + Data(property.utf8) + [separator]
                 kept.append((place, place + [end]))
-                try move(child, at: place, rows: rows, source: source, into: &changes)
+                try deep { try move(child, at: place, rows: rows, source: source, into: &changes) }
                 continue
             }
             let edge = path + (try pathBytes(of: property))
@@ -107,7 +111,7 @@ package enum StatePaths {
         let (node, _) = try load(child, source: source)
         guard let radix = node as? any RadixNode else { throw Failure.unencodable(child.rawCID) }
         let place = path + (try pathBytes(of: radix.prefix))
-        try move(C(rawCID: child.rawCID, node: node), at: place, rows: rows, source: source, into: &changes)
+        try deep { try move(C(rawCID: child.rawCID, node: node), at: place, rows: rows, source: source, into: &changes) }
         return place
     }
 
@@ -131,7 +135,7 @@ package enum StatePaths {
             guard let bytes = node.toData() else { throw Failure.unencodable(header.rawCID) }
             nodes.append((header.rawCID, bytes))
             for property in node.properties().sorted() {
-                if let child = node.get(property: property) { try walk(child) }
+                if let child = node.get(property: property) { try deep { try walk(child) } }
             }
         }
         try walk(root)
