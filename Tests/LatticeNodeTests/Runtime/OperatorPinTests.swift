@@ -160,10 +160,10 @@ final class OperatorPinTests: XCTestCase {
         }
         let (reader, _) = try await startRewritingDials(try host(keyByte: 0xd4, peers: [relays[1]], maxConnectionsPerNetgroup: 16))
         addTeardownBlock { await reader.stop() }
-        try await eventually("a node that holds nothing finds both", within: .seconds(20)) {
+        try await eventually("a node that holds nothing finds both", within: .seconds(30)) {
             await reader.volumeProviders(root)?.webAddresses.sorted() == urls
         }
-        try await eventually("a holder names itself first", within: .seconds(20)) {
+        try await eventually("a holder names itself first", within: .seconds(30)) {
             await holders[1].volumeProviders(root)?.webAddresses == urls.reversed()
         }
         let app = makePublicReadApplication(service: reader, host: "127.0.0.1", port: 8081)

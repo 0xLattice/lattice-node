@@ -1016,6 +1016,8 @@ page that will fetch the Volume from them.
 |---|---|---|
 | `webAddresses` | array of strings | This node's own address first when its operator pinned the Volume, then the others'. Empty when none is known. |
 
+- What was found is reused for 10 seconds, so a node that just announced may be
+  missing for that long. One that went away is named until its record expires.
 - The addresses are **not verified**. Check what each serves against the CID,
   and do not dial a non-public host on a third party's behalf.
 - A holder that declares no web address is not listed.
