@@ -25,11 +25,11 @@ let package = Package(
     dependencies: [
         .package(
             url: "https://github.com/0xLattice/Lattice.git",
-            exact: "61.0.0"
+            exact: "61.0.1"
         ),
         .package(
             url: "https://github.com/0xLattice/cashew.git",
-            exact: "5.5.0"
+            exact: "5.5.1"
         ),
         // Lattice's own key encoding, declared for latticectl's direct import.
         .package(url: "https://github.com/0xLattice/Multikey.git", exact: "1.1.0"),
@@ -43,7 +43,7 @@ let package = Package(
         ),
         .package(
             url: "https://github.com/0xLattice/VolumeBroker.git",
-            exact: "10.3.7"
+            exact: "10.3.8"
         ),
         // Lattice's own UInt256, declared for the core's and simulator's direct imports.
         .package(url: "https://github.com/0xLattice/UInt256.git", from: "2.0.0"),
