@@ -72,6 +72,7 @@ extension LatticeNodeCommand {
                 processStartTime: processStartTime,
                 auth: access,
                 endpoints: { await runtime.chainEndpoints($0) },
+                providers: { await runtime.volumeProviders($0) },
                 control: control
             ) { router in
                 router.get("core/snapshot") { _, _ -> Response in
@@ -110,6 +111,7 @@ extension LatticeNodeCommand {
                 peers: peers,
                 limits: publicReadLimits,
                 endpoints: { await runtime.chainEndpoints($0) },
+                providers: { await runtime.volumeProviders($0) },
                 submit: submit,
                 fetches: fetchLimit == 0 ? nil : PublicVolumeFetches(limit: fetchLimit) {
                     try await runtime.fetchVolume(

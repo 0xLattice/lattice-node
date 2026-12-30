@@ -47,6 +47,7 @@ func makeApplication(
         processStartTime: Date(),
         auth: auth,
         endpoints: { await runtime.chainEndpoints($0) },
+        providers: { await runtime.volumeProviders($0) },
         control: control
     )
 }
@@ -64,7 +65,7 @@ func makePublicReadApplication(
     makePublicReadApplication(
         reads: runtime.reads, levelReads: { Array(runtime.levelReads.values) }, host: host, port: port,
         peers: { ExplorerPeersResponse(count: runtime.peerCount, peers: []) },
-        limits: limits, healthClock: healthClock, endpoints: { await runtime.chainEndpoints($0) },
+        limits: limits, healthClock: healthClock, endpoints: { await runtime.chainEndpoints($0) }, providers: { await runtime.volumeProviders($0) },
         submit: submit ? { @Sendable request in try await runtime.submitPublicTransaction(request) } : nil,
         fetches: fetches
     )

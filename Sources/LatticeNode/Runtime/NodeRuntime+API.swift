@@ -411,6 +411,21 @@ extension NodeRuntime {
         )
     }
 
+    /// The web addresses of the nodes announcing that they hold `cid`, this
+    /// node's own first when the operator pinned it here. A relay's address
+    /// is left out: it reaches a holder, and is not where the holder serves.
+    /// Nil when `VolumeProviderLookups.limit` searches are already out.
+    public func volumeProviders(_ cid: String) async -> VolumeProviders? {
+        guard let found = await providerLookups.addresses(cid) else { return nil }
+        var addresses: [String] = []
+        if let own = configuration.webSocketURL, configuration.announcePins,
+           await storage.operatorPins().contains(cid) {
+            addresses.append(own)
+        }
+        for address in found where !addresses.contains(address) { addresses.append(address) }
+        return VolumeProviders(cid: cid, webAddresses: addresses)
+    }
+
     /// The parent's commitment and the hosts' answers are independent
     /// reads: asked at once, a request waits for the slower, not both.
     static func chainEndpoints(

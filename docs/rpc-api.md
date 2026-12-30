@@ -222,6 +222,7 @@ API and the remote operator listener.
 | `GET` | [`/api/chain/children`](api-reads-and-transactions.md#get-apichainchildren) | yes | The child chains a chain's blocks have committed |
 | `GET` | [`/api/chain/endpoints`](api-reads-and-transactions.md#get-apichainendpoints) | yes | The read URLs declared for a child chain |
 | `GET` | [`/volumes/:cid`](api-reads-and-transactions.md#get-volumescid) | yes | One complete Volume |
+| `GET` | [`/api/providers/:cid`](api-reads-and-transactions.md#get-apiproviderscid) | yes | The nodes that announce holding a Volume |
 | `GET` | [`/volumes`](api-reads-and-transactions.md#get-volumes) | yes | Several complete Volumes in one body |
 
 ### Mining

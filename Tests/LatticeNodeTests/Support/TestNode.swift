@@ -40,6 +40,7 @@ extension XCTestCase {
         peers: [PeerEndpoint] = [],
         reusing storage: URL? = nil,
         routingRefreshInterval: Duration = .seconds(120),
+        maxConnectionsPerNetgroup: Int = 2,
         _ configure: (TestNodeBasics) throws -> NodeConfiguration = { try $0.configuration() }
     ) throws -> TestNode {
         let port = NetworkTransportTestPorts.allocate()
@@ -53,6 +54,7 @@ extension XCTestCase {
             signingKey: configuration.signingKey, listenPort: port, bootstrapPeers: peers,
             requestTimeout: .seconds(5), stunServers: [], healthConfig: PeerHealthConfig(enabled: false),
             routingRefreshInterval: routingRefreshInterval,
+            maxConnectionsPerNetgroup: maxConnectionsPerNetgroup,
             externalAddress: configuration.externalAddress.map { (host: $0, port: port) }, mode: .overlay
         ))
     }

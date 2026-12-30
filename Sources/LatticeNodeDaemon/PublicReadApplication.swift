@@ -27,6 +27,7 @@ func makePublicReadApplication(
     limits: PublicReadRateLimits = .default,
     healthClock: @escaping @Sendable () -> Double = PublicReadRateLimiter.monotonicSeconds,
     endpoints: @escaping ChainEndpointsLookup = { _ in nil },
+    providers: @escaping VolumeProvidersLookup = { _ in nil },
     submit: PublicSubmit? = nil,
     fetches: PublicVolumeFetches? = nil
 ) -> Application<RouterResponder<BasicRequestContext>> {
@@ -70,6 +71,7 @@ func makePublicReadApplication(
         reads: ChainReadsByPath(root: reads, levels: levelReads),
         peers: peers,
         endpoints: endpoints,
+        providers: providers,
         acceptsSubmit: submit != nil,
         fetches: fetches,
         healthSnapshot: { await health.value() }
@@ -136,6 +138,7 @@ func addPublicReadRoutes<Context: RequestContext>(
     reads byPath: ChainReadsByPath,
     peers: @Sendable @escaping () async -> ExplorerPeersResponse,
     endpoints: @escaping ChainEndpointsLookup,
+    providers: @escaping VolumeProvidersLookup,
     acceptsSubmit: Bool,
     fetches: PublicVolumeFetches? = nil,
     healthSnapshot: @Sendable @escaping () async -> NodeStatusResponse
@@ -585,6 +588,22 @@ func addPublicReadRoutes<Context: RequestContext>(
         }
         guard let found = await endpoints(address.components) else {
             throw HTTPError(.notFound)
+        }
+        return try jsonCached(
+            found,
+            cacheControl: statusCacheControl,
+            request: request,
+            context: context
+        )
+    }
+    // Who announces holding a Volume, for a reader that will fetch it from
+    // them. UNVERIFIED: the reader checks what each serves against the CID.
+    router.get("api/providers/:cid") { request, context in
+        guard let cid = context.parameters.get("cid"), isPlausibleCID(cid) else {
+            throw HTTPError(.badRequest)
+        }
+        guard let found = await providers(cid) else {
+            throw HTTPError(.serviceUnavailable, headers: [.retryAfter: "1"], message: "busy")
         }
         return try jsonCached(
             found,

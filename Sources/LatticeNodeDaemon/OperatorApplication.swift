@@ -54,6 +54,9 @@ typealias PublicSubmit = @Sendable (SubmitTransactionRequest) async throws -> Su
 /// `GET /api/chain/endpoints`: a child chain's declared read URLs, or nil (404).
 typealias ChainEndpointsLookup = @Sendable ([String]) async -> ExplorerChainEndpoints?
 
+/// `GET /api/providers/:cid`: who announces holding a Volume, or nil (503) when busy.
+typealias VolumeProvidersLookup = @Sendable (String) async -> VolumeProviders?
+
 func makeApplication(
     reads: ChainReads,
     levelReads: @escaping @Sendable () -> [ChainReads] = { [] },
@@ -66,6 +69,7 @@ func makeApplication(
     processStartTime: Date,
     auth: OperatorAccess,
     endpoints: @escaping ChainEndpointsLookup = { _ in nil },
+    providers: @escaping VolumeProvidersLookup = { _ in nil },
     control: OperatorControl = OperatorControl(),
     configure: (Router<BasicRequestContext>) -> Void = { _ in }
 ) -> Application<RouterResponder<BasicRequestContext>> {
@@ -84,6 +88,7 @@ func makeApplication(
         reads: ChainReadsByPath(root: reads, levels: levelReads),
         peers: peers,
         endpoints: endpoints,
+        providers: providers,
         acceptsSubmit: true,
         // Loopback reads the live snapshot: `lattice status` and the E2E
         // suites poll this to watch height advance, and the public listener's
