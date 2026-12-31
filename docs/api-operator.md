@@ -94,7 +94,7 @@ kept apart under the token's name.
 |---|---|
 | `GET /pins`, `POST /pins`, `DELETE /pins/{cid}` | Its own pins. A Volume another application or the operator also pinned stays held when it unpins. |
 | `GET /fetch/{cid}` | Any Volume peers serve. |
-| `GET`, `PUT`, `DELETE /serving-shares/{name}` | Its own shares. The operator sees each as `<token name>:<name>`. |
+| `GET`, `PUT`, `DELETE /serving-shares/{name}` | Its own shares, of Volumes it pinned and the node did not hold before (`409 notPinned` otherwise), and no more shares than it has pins (`507 appFull`). The operator sees each as `<token name>:<name>`. |
 
 Nothing else: no standing, no configuration, no chains, no other
 application's pins or shares.
@@ -108,6 +108,11 @@ Two grants on the token bound it:
 
 Revoking the token removes the application: its pins are let go of and its
 shares removed.
+
+An application can share only what it brought to the node, so it cannot
+put a chain's existing content behind the node's own. One that pins a new
+block's Volume before the node itself receives it still can, for that
+Volume.
 
 The token bounds a program that holds only the token. A program running as
 the node's own user can read the node's files, and no token bounds it.

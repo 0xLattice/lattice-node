@@ -46,6 +46,13 @@ public actor ServingLedger {
     public struct App: Codable, Equatable, Sendable {
         public var weight: Double
         public var pinned: [String: Int]
+        /// Those of its pins the node held already when it pinned them: a
+        /// chain's content, or another's pin. It may not put them in a share.
+        public var held: [String]?
+
+        public func mayShare(_ root: String) -> Bool {
+            pinned[root] != nil && !(held ?? []).contains(root)
+        }
     }
 
     private let file: URL
@@ -124,11 +131,12 @@ public actor ServingLedger {
     /// is pinned. False when it was counted already. Throws `appFull` when
     /// its pins would pass what the operator granted.
     @discardableResult
-    public func reserve(_ app: AppGrant, root: String, bytes: Int) throws -> Bool {
+    public func reserve(_ app: AppGrant, root: String, bytes: Int, held: Bool) throws -> Bool {
         var record = apps[app.name] ?? App(weight: app.weight, pinned: [:])
         let new = record.pinned[root] == nil
         record.weight = app.weight
         record.pinned[root] = bytes
+        if new, held { record.held = (record.held ?? []) + [root] }
         if let limit = app.bytes, record.pinned.values.reduce(0, { $0.addingReportingOverflow($1).partialValue }) > limit {
             throw ServingLedgerError.appFull
         }
@@ -139,6 +147,7 @@ public actor ServingLedger {
     public func release(app: String, root: String) throws {
         guard var record = apps[app], record.pinned[root] != nil else { return }
         record.pinned[root] = nil
+        record.held?.removeAll { $0 == root }
         try writeApps(apps.merging([app: record]) { $1 })
     }
 
@@ -254,6 +263,7 @@ public struct AppGrant: Sendable, Equatable {
 
 public enum ServingLedgerError: Error, Equatable, CustomStringConvertible {
     case appFull
+    case notPinned
     case invalidPeer
     case invalidBytes
     case notSaved
@@ -262,6 +272,7 @@ public enum ServingLedgerError: Error, Equatable, CustomStringConvertible {
     public var description: String {
         switch self {
         case .appFull: "appFull"
+        case .notPinned: "notPinned"
         case .invalidPeer: "invalidPeer"
         case .invalidBytes: "invalidBytes"
         case .notSaved: "notSaved"

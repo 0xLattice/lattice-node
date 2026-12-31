@@ -118,7 +118,8 @@ final class WebServingTests: XCTestCase {
             keyByte: 0x7b, serving: ContentServingLimits(bytesPerSecond: 3e6)))
         addTeardownBlock { await runtime.stop() }
         let paid = try volume(1, 50_000), own = try volume(2, 50_000)
-        for file in [paid, own] { try await runtime.pinVolume(file.cid, entries: [file.cid: file.bytes]) }
+        try await runtime.pinVolume(paid.cid, entries: [paid.cid: paid.bytes], app: AppGrant(name: "loud"))
+        try await runtime.pinVolume(own.cid, entries: [own.cid: own.bytes], app: AppGrant(name: "quiet"))
         try await runtime.setServingShare(
             name: "all", weight: 1_000, volumes: [paid.cid], app: AppGrant(name: "loud", weight: 1))
         try await runtime.setServingShare(

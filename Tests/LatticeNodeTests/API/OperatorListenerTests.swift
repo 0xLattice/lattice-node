@@ -190,9 +190,16 @@ final class OperatorListenerTests: XCTestCase {
             ) {
                 XCTAssertEqual(try JSONDecoder().decode(ServingSharesResponse.self, from: $0.body).shares.map(\.name), ["release"])
             }
+            // A share names only what the application brought to the node itself.
+            try await client.execute(uri: "/pins", method: .post, headers: Self.sending(Self.shop), body: file.pin) {
+                XCTAssertEqual($0.status, .ok)
+            }
+            try await client.execute(
+                uri: "/serving-shares/theirs", method: .put, headers: Self.sending(Self.shop), body: try Self.share([file.cid])
+            ) { XCTAssertEqual($0.status, .conflict, String(buffer: $0.body)) }
             // The other application sees none of it, and its deletes change nothing.
-            try await client.execute(uri: "/pins", method: .get, headers: Self.sending(Self.shop)) {
-                XCTAssertEqual(try JSONDecoder().decode(PinsResponse.self, from: $0.body).pins, [])
+            try await client.execute(uri: "/serving-shares", method: .get, headers: Self.sending(Self.shop)) {
+                XCTAssertEqual(try JSONDecoder().decode(ServingSharesResponse.self, from: $0.body).shares, [])
             }
             for uri in ["/pins/\(file.cid)", "/serving-shares/release"] {
                 try await client.execute(uri: uri, method: .delete, headers: Self.sending(Self.shop)) {

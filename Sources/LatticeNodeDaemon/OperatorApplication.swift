@@ -493,6 +493,10 @@ private func setShare(
 ) async throws {
     do {
         try await serving.setShare(name, weight, volumes, app)
+    } catch ServingLedgerError.notPinned {
+        throw HTTPError(.conflict, message: "notPinned")
+    } catch ServingLedgerError.appFull {
+        throw HTTPError(.init(code: 507), message: "appFull")
     } catch {
         throw HTTPError(.internalServerError, message: "notSaved")
     }

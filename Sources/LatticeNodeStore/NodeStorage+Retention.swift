@@ -175,10 +175,11 @@ extension NodeStorage {
 
     /// The bytes of the Volume `root` names as the node holds it, or else
     /// as `entries` provide it: what a pin of it is counted as.
-    package nonisolated func volumeBytes(_ root: String, entries: [String: Data]?) async -> Int? {
-        var held = await stores.root.fetchVolumeLocal(root: root)
-        if held == nil { held = await stores.anyChain.fetchVolumeLocal(root: root) }
-        return (held?.entries ?? entries)?.values.reduce(0) { $0 + $1.count }
+    /// `held`: the node had it already, for a chain or another pin.
+    package nonisolated func volumeBytes(_ root: String, entries: [String: Data]?) async -> (bytes: Int, held: Bool)? {
+        let held = await stores.anyChain.fetchVolumeLocal(root: root)
+        guard let entries = held?.entries ?? entries else { return nil }
+        return (entries.values.reduce(0) { $0 + $1.count }, held != nil)
     }
 
     // MARK: - Chains the configuration does not host

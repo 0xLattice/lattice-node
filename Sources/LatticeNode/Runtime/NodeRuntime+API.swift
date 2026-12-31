@@ -25,10 +25,10 @@ extension NodeRuntime {
     public func pinVolume(_ root: String, entries: [String: Data]? = nil, app: AppGrant? = nil) async throws {
         guard !maintenanceTimer.isCancelled else { throw NodeRuntimeError.stopped }
         if let app {
-            guard let bytes = await storage.volumeBytes(root, entries: entries) else {
+            guard let (bytes, held) = await storage.volumeBytes(root, entries: entries) else {
                 throw NodeStorageError.missingMaterializedVolume(root)
             }
-            let new = try await servingLedger.reserve(app, root: root, bytes: bytes)
+            let new = try await servingLedger.reserve(app, root: root, bytes: bytes, held: held)
             do {
                 try await storage.pin(root, entries: entries, scope: storage.scopes.appPins(app.name))
             } catch {
@@ -101,6 +101,17 @@ extension NodeRuntime {
     /// together weigh what the operator granted the application.
     public func setServingShare(name: String, weight: Double, volumes: [String], app: AppGrant? = nil) async throws {
         let name = app.map { "\($0.name):\(name)" } ?? name
+        if let app, weight > 0 {
+            // Only what it brought to the node itself: a share must not take
+            // a chain's content, or another's pin, out of where it is served.
+            let record = await servingLedger.apps[app.name]
+            guard !volumes.isEmpty, let record, volumes.allSatisfy(record.mayShare) else {
+                throw ServingLedgerError.notPinned
+            }
+            // No more shares than pins: what it sets is bounded by its disk.
+            let others = await servingLedger.shares.keys.filter { $0.hasPrefix(app.name + ":") && $0 != name }
+            guard others.count < record.pinned.count else { throw ServingLedgerError.appFull }
+        }
         try await servingLedger.setShare(name: name, weight: weight, volumes: volumes, app: app)
         await applyServingShares()
     }
@@ -158,7 +169,15 @@ extension NodeRuntime {
     public func unpinVolume(_ root: String, app: String? = nil) async throws {
         guard !maintenanceTimer.isCancelled else { throw NodeRuntimeError.stopped }
         try await storage.unpin(root, scope: app.map { storage.scopes.appPins($0) })
-        if let app { try await servingLedger.release(app: app, root: root) }
+        if let app {
+            try await servingLedger.release(app: app, root: root)
+            // Its shares name only what it pins.
+            for (name, share) in await servingLedger.shares where name.hasPrefix(app + ":") && share.volumes.contains(root) {
+                let left = share.volumes.filter { $0 != root }
+                try await servingLedger.setShare(name: name, weight: left.isEmpty ? 0 : share.weight, volumes: left)
+            }
+            await applyServingShares()
+        }
         // Still served while the operator or another application pins it.
         if await !storage.allPins().contains(root) { await ivy.stopProviding(rootCID: root) }
     }
