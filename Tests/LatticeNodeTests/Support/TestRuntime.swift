@@ -34,7 +34,7 @@ func makeApplication(
     service runtime: NodeRuntime, host: String, port: Int,
     auth: OperatorAccess = .loopback(testOperatorAuth),
     control: OperatorControl = OperatorControl(),
-    line: ServingLine = ServingLine()
+    serving: WebServing? = nil
 ) -> Application<RouterResponder<BasicRequestContext>> {
     makeApplication(
         reads: runtime.reads,
@@ -50,7 +50,7 @@ func makeApplication(
         endpoints: { await runtime.chainEndpoints($0) },
         providers: { await runtime.volumeProviders($0) },
         control: control,
-        line: line
+        serving: serving ?? WebServing(runtime: runtime)
     )
 }
 
@@ -63,7 +63,7 @@ func makePublicReadApplication(
     healthClock: @escaping @Sendable () -> Double = PublicReadRateLimiter.monotonicSeconds,
     submit: Bool = false,
     fetches: PublicVolumeFetches? = nil,
-    line: ServingLine = ServingLine()
+    serving: WebServing? = nil
 ) -> Application<RouterResponder<BasicRequestContext>> {
     makePublicReadApplication(
         reads: runtime.reads, levelReads: { Array(runtime.levelReads.values) }, host: host, port: port,
@@ -71,7 +71,7 @@ func makePublicReadApplication(
         limits: limits, healthClock: healthClock, endpoints: { await runtime.chainEndpoints($0) }, providers: { await runtime.volumeProviders($0) },
         submit: submit ? { @Sendable request in try await runtime.submitPublicTransaction(request) } : nil,
         fetches: fetches,
-        line: line
+        serving: serving ?? WebServing(runtime: runtime)
     )
 }
 

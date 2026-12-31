@@ -65,6 +65,28 @@ extension NodeRuntime {
         return volume
     }
 
+    // MARK: - Serving
+
+    /// Waits with every peer's request for a slot to serve `rootCID` over
+    /// HTTP; nil when the caller is cancelled or the node stops.
+    public func takeServingTurn(rootCID: String) async -> ServingTurn? {
+        await ivy.takeServingTurn(rootCID: rootCID, requester: "web")
+    }
+
+    public func finishServingTurn(_ turn: ServingTurn, bytes: Int) async {
+        await ivy.finishServingTurn(turn, bytes: bytes)
+    }
+
+    /// Weights `volumes` as one account when serving is contended; a weight
+    /// that is not positive removes the share.
+    public func setServingShare(name: String, weight: Double, volumes: [String]) async {
+        await ivy.setServingShare(name: name, weight: weight, roots: volumes)
+    }
+
+    public func servingShares() async -> [String: ServingShare] {
+        await ivy.servingShares
+    }
+
     public func unpinVolume(_ root: String) async throws {
         guard !maintenanceTimer.isCancelled else { throw NodeRuntimeError.stopped }
         try await storage.unpin(root)

@@ -732,25 +732,25 @@ standings. Fields in it that the node does not know are ignored.
 
 ## Serving shares
 
-Who gets how much of the public read line while it is full. What a share does
-is in [Networking](networking.md#sharing-the-public-read-line); without
-`publicReadBandwidth` it has no effect. Shares are kept in memory, so whatever
-set them sets them again after a restart.
+Content weighted as one account in the node's serving queue, for peers and
+web readers alike. What a share does is in
+[Networking](networking.md#one-serving-queue). Shares are kept in memory, so
+whatever set them sets them again after a restart.
 
 ### `GET /serving-shares`
 
 **Response**: the shares, by name.
 
 ```json
-{"shares": [{"name": "app", "weight": 3, "volumes": 41}]}
+{"shares": [{"name": "app", "weight": 3, "volumes": 41, "servedBytes": 1048576}]}
 ```
 
 | Field | Type | Meaning |
 |---|---|---|
 | `name` | string | The share's name. |
-| `weight` | number | Its weight. Volumes in no share have a weight of 1 together. |
+| `weight` | number | Its weight, in the unit of `servingRestWeight` and `servingWeightPerGiB`. |
 | `volumes` | number | How many Volumes it covers. |
-| `peer` | string | Whose standing the weight is for. Absent when the weight is fixed. |
+| `servedBytes` | number | Volume bytes served on its account since it was first set. |
 
 ### `PUT /serving-shares/:name`
 
@@ -766,9 +766,8 @@ for its weight.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `weight` | number | Above 0. With `peer`, for each GiB of its standing. |
+| `weight` | number | Above 0. |
 | `volumes` | array of string | Root CIDs of the Volumes it covers. |
-| `peer` | string | Optional. A peer's key, as in [Serving credit](#serving-credit). |
 
 **Response**: every share, as [`GET /serving-shares`](#get-serving-shares).
 

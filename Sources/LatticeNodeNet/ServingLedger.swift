@@ -71,11 +71,6 @@ public actor ServingLedger {
         return tally.standing(for: peer)
     }
 
-    /// A peer's standing now, without waiting; 0 for what is no peer.
-    public nonisolated func current(peer key: String) -> Int {
-        Self.peer(key).map { tally.standing(for: $0) } ?? 0
-    }
-
     /// Credits `bytes` to the peer's standing and answers the standing.
     public func credit(peer key: String, bytes: Int) throws -> Int {
         guard let peer = Self.peer(key) else { throw ServingLedgerError.invalidPeer }

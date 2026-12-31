@@ -256,7 +256,7 @@ API and the remote operator listener.
 | `GET` | [`/fetch/:cid`](api-operator.md#get-fetchcid) | no | Read a Volume from peers without storing it |
 | `GET` | [`/serving-credit/:peer`](api-operator.md#get-serving-creditpeer) | no | A peer's serving standing |
 | `POST` | [`/serving-credit`](api-operator.md#post-serving-credit) | no | Credit a peer's serving standing |
-| `GET` | [`/serving-shares`](api-operator.md#get-serving-shares) | no | The shares of the public read line |
+| `GET` | [`/serving-shares`](api-operator.md#get-serving-shares) | no | The shares of the serving queue |
 | `PUT` | [`/serving-shares/:name`](api-operator.md#put-serving-sharesname) | no | Set a share |
 | `DELETE` | [`/serving-shares/:name`](api-operator.md#delete-serving-sharesname) | no | Remove a share |
 | `GET` | [`/logs`](api-operator.md#get-logs) | no | The node's recent log |

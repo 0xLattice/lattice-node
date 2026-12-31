@@ -219,8 +219,14 @@ final class LatticeCtlTopologyTests: XCTestCase {
         negativeFetches.publicReadFetches = -1
         XCTAssertThrowsError(try negativeFetches.validated())
         var negativeBandwidth = topology()
-        negativeBandwidth.publicReadBandwidth = -1
+        negativeBandwidth.servingBandwidth = -1
         XCTAssertThrowsError(try negativeBandwidth.validated())
+        var negativeStanding = topology()
+        negativeStanding.servingWeightPerGiB = -1
+        XCTAssertThrowsError(try negativeStanding.validated())
+        var noRest = topology()
+        noRest.servingRestWeight = 0
+        XCTAssertThrowsError(try noRest.validated())
         var negativeWaiting = topology()
         negativeWaiting.publicReadWaiting = -1
         XCTAssertThrowsError(try negativeWaiting.validated())

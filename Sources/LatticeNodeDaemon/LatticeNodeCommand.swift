@@ -136,11 +136,17 @@ struct LatticeNodeCommand: AsyncParsableCommand {
     @Option(help: "Volumes the public read port reads from peers at once for readers when this node does not hold them. Each is checked against its CID, served, and not kept; readers asking for the same Volume share one read, and past this many a reader waits, first come first served, for a place (up to 30 s, then 503). At most as many run as fit, at 64 MiB each, in half of --serving-max-in-flight-volume-bytes (and at least one), so the node's own sync keeps the other half. 0: the port serves only the Volumes this node holds.")
     var publicReadFetches = 4
 
-    @Option(help: "Bytes a second the public read port sends of Volumes, all readers together. While more is asked for, it is shared by the weights set with PUT /serving-shares. A little less than the real line, or the network shares it instead. 0: no limit.")
-    var publicReadBandwidth: Double = 0
+    @Option(help: "Bytes a second this node serves of Volumes, to peers and to readers of the public read port together. A little less than the real line, or the network shares it instead of the node. 0: no limit.")
+    var servingBandwidth: Double = 0
 
-    @Option(help: "With --public-read-bandwidth, readers of one share (PUT /serving-shares) that may wait to begin. Past it a reader gets 503 and can go to another node. 0: no limit.")
-    var publicReadWaiting = ServingLine.defaultMaximumWaiting
+    @Option(help: "What each GiB of a peer's standing weighs when serving is contended, in the unit shares are weighted in (PUT /serving-shares). 0: standing earns no priority.")
+    var servingWeightPerGib: Double = 1
+
+    @Option(help: "What every request with no share and no standing weighs together when serving is contended, in the unit shares are weighted in.")
+    var servingRestWeight: Double = 1
+
+    @Option(help: "Readers of the public read port that may wait for a serving slot. Past it a reader gets 503 and can go to another node. 0: no limit.")
+    var publicReadWaiting = WebServing.defaultMaximumWaiting
 
     @Option(help: "This host's public read URL (absolute https:// or http://, e.g. https://reads.example.org), declared for EVERY level it hosts: peers asking for a hosted level's read endpoint get it, and each hosted child chain is announced so a node hosting its parent can list it at /api/chain/endpoints. Unset: nothing is declared or announced.")
     var publicReadUrl: String?
@@ -267,7 +273,10 @@ struct LatticeNodeCommand: AsyncParsableCommand {
                 overlayMaxConnectionsPerNetgroup: overlayMaxConnectionsPerNetgroup,
                 contentServing: ContentServingLimits(
                     maxConcurrent: servingMaxConcurrent,
-                    maxInFlightVolumeBytes: servingMaxInFlightVolumeBytes
+                    maxInFlightVolumeBytes: servingMaxInFlightVolumeBytes,
+                    bytesPerSecond: servingBandwidth,
+                    weightPerGiB: servingWeightPerGib,
+                    restWeight: servingRestWeight
                 ),
                 externalAddress: externalAddress,
                 peerSearchInterval: peerSearchInterval,
@@ -370,8 +379,14 @@ struct LatticeNodeCommand: AsyncParsableCommand {
         guard publicReadFetches >= 0 else {
             throw ValidationError("--public-read-fetches must be nonnegative")
         }
-        guard publicReadBandwidth.isFinite, publicReadBandwidth >= 0 else {
-            throw ValidationError("--public-read-bandwidth must be finite and nonnegative")
+        guard servingBandwidth.isFinite, servingBandwidth >= 0 else {
+            throw ValidationError("--serving-bandwidth must be finite and nonnegative")
+        }
+        guard servingWeightPerGib.isFinite, servingWeightPerGib >= 0 else {
+            throw ValidationError("--serving-weight-per-gib must be finite and nonnegative")
+        }
+        guard servingRestWeight.isFinite, servingRestWeight > 0 else {
+            throw ValidationError("--serving-rest-weight must be finite and positive")
         }
         guard publicReadWaiting >= 0 else {
             throw ValidationError("--public-read-waiting must be nonnegative")

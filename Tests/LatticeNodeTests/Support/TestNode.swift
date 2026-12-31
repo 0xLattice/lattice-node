@@ -41,6 +41,7 @@ extension XCTestCase {
         reusing storage: URL? = nil,
         routingRefreshInterval: Duration = .seconds(120),
         maxConnectionsPerNetgroup: Int = 2,
+        serving: ContentServingLimits = .default,
         _ configure: (TestNodeBasics) throws -> NodeConfiguration = { try $0.configuration() }
     ) throws -> TestNode {
         let port = NetworkTransportTestPorts.allocate()
@@ -55,6 +56,10 @@ extension XCTestCase {
             requestTimeout: .seconds(5), stunServers: [], healthConfig: PeerHealthConfig(enabled: false),
             routingRefreshInterval: routingRefreshInterval,
             maxConnectionsPerNetgroup: maxConnectionsPerNetgroup,
+            maxConcurrentContentRequests: serving.maxConcurrent,
+            servingBytesPerSecond: serving.bytesPerSecond,
+            servingWeightPerGiB: serving.weightPerGiB,
+            servingRestWeight: serving.restWeight,
             externalAddress: configuration.externalAddress.map { (host: $0, port: port) }, mode: .overlay
         ))
     }

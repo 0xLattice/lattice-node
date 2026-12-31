@@ -157,7 +157,8 @@ extension Topology {
             ("publicReadExpensiveRate", publicReadExpensiveRate),
             ("publicReadMaxRate", publicReadMaxRate),
             ("publicSubmitRate", publicSubmitRate),
-            ("publicReadBandwidth", publicReadBandwidth),
+            ("servingBandwidth", servingBandwidth),
+            ("servingWeightPerGiB", servingWeightPerGiB),
         ] {
             if let rate, !rate.isFinite || rate < 0 {
                 throw CtlError("\(name) must be finite and nonnegative")
@@ -193,6 +194,9 @@ extension Topology {
         if let publicReadFetches, publicReadFetches < 0 {
             throw CtlError("publicReadFetches must be nonnegative")
         }
+        if let servingRestWeight, !servingRestWeight.isFinite || servingRestWeight <= 0 {
+            throw CtlError("servingRestWeight must be finite and positive")
+        }
         if let publicReadWaiting, publicReadWaiting < 0 {
             throw CtlError("publicReadWaiting must be nonnegative")
         }
@@ -210,6 +214,9 @@ extension Topology {
         if let value = servingMaxInFlightVolumeBytes {
             arguments += ["--serving-max-in-flight-volume-bytes", String(value)]
         }
+        if let value = servingBandwidth { arguments += ["--serving-bandwidth", String(value)] }
+        if let value = servingWeightPerGiB { arguments += ["--serving-weight-per-gib", String(value)] }
+        if let value = servingRestWeight { arguments += ["--serving-rest-weight", String(value)] }
         if let value = maxAcquisitionBytes { arguments += ["--max-acquisition-bytes", String(value)] }
         if let value = blockBodies { arguments += ["--block-bodies", value] }
         if let value = state { arguments += ["--state", value] }

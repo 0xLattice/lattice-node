@@ -71,7 +71,7 @@ func makeApplication(
     endpoints: @escaping ChainEndpointsLookup = { _ in nil },
     providers: @escaping VolumeProvidersLookup = { _ in nil },
     control: OperatorControl = OperatorControl(),
-    line: ServingLine = ServingLine(),
+    serving: WebServing = .unqueued,
     configure: (Router<BasicRequestContext>) -> Void = { _ in }
 ) -> Application<RouterResponder<BasicRequestContext>> {
     let router = Router()
@@ -130,7 +130,7 @@ func makeApplication(
             body: ResponseBody(byteBuffer: ByteBuffer(string: body))
         )
     }
-    addOperatorWriteRoutes(to: router, writes: writes, remote: auth.isRemote, line: line)
+    addOperatorWriteRoutes(to: router, writes: writes, remote: auth.isRemote, serving: serving)
     addOperatorControlRoutes(to: router, control: control, writes: writes, remote: auth.isRemote)
     configure(router)
     return Application(
@@ -170,7 +170,7 @@ private func addOperatorWriteRoutes(
     to router: Router<BasicRequestContext>,
     writes service: any OperatorWrites,
     remote: Bool,
-    line: ServingLine
+    serving: WebServing
 ) {
     router.post("transactions") { request, context in
         let input: SubmitTransactionRequest = try await decode(request, context: context, remote: remote)
@@ -270,9 +270,9 @@ private func addOperatorWriteRoutes(
             )
         }
     }
-    // The public read port's line, shared by weight while it is full.
+    // Content weighted as one account in the node's serving queue.
     router.get("serving-shares") { request, context in
-        try json(ServingSharesResponse(await line.shares), request: request, context: context)
+        try json(ServingSharesResponse(await serving.shares()), request: request, context: context)
     }
     router.put("serving-shares/:name") { request, context in
         let input: ServingShareRequest = try await decode(request, context: context, remote: remote)
@@ -281,14 +281,13 @@ private func addOperatorWriteRoutes(
             throw HTTPError(.badRequest, message: "invalidShare")
         }
         guard input.volumes.allSatisfy(isPlausibleCID) else { throw HTTPError(.badRequest, message: "invalidCID") }
-        if let peer = input.peer, !ServingLedger.isPeer(peer) { throw HTTPError(.badRequest, message: "invalidPeer") }
-        await line.set(name, .init(weight: input.weight, volumes: Set(input.volumes), peer: input.peer))
-        return try json(ServingSharesResponse(await line.shares), request: request, context: context)
+        await serving.setShare(name, input.weight, input.volumes)
+        return try json(ServingSharesResponse(await serving.shares()), request: request, context: context)
     }
     router.delete("serving-shares/:name") { request, context in
         if !remote { try requireLoopbackHost(request) }
-        if let name = context.parameters.get("name") { await line.set(name, nil) }
-        return try json(ServingSharesResponse(await line.shares), request: request, context: context)
+        if let name = context.parameters.get("name") { await serving.setShare(name, 0, []) }
+        return try json(ServingSharesResponse(await serving.shares()), request: request, context: context)
     }
     router.delete("pins/:cid") { request, context in
         if !remote { try requireLoopbackHost(request) }

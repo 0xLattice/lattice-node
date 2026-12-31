@@ -110,8 +110,7 @@ How a node uses them is in [Networking](networking.md#how-a-node-finds-peers).
 | `publicRead` | off | Port of the public read listener. It binds all interfaces and serves only the bounded GET read routes. |
 | `publicReadMaxRate` | 200 | Requests per second the read listener accepts, all clients together. `0` removes the limit. |
 | `publicReadFetches` | 4 | Volumes the read listener reads from peers at once for readers. `0` serves only what the node holds. |
-| `publicReadBandwidth` | 0 | Bytes per second of Volumes the read listener sends, all readers together, [shared by weight](networking.md#sharing-the-public-read-line) while more is asked for. Set it a little under the real line. `0` removes the limit. |
-| `publicReadWaiting` | 256 | With `publicReadBandwidth`, readers of one share that may wait to begin. Past it a reader gets `503`. `0` removes the limit. |
+| `publicReadWaiting` | 256 | Readers of the read listener that may wait for a [serving slot](networking.md#one-serving-queue). Past it a reader gets `503`. `0` removes the limit. |
 | `publicReadURL` | none | This host's public read URL, declared for every chain it hosts. Absolute `https://` or `http://`, with a host and no credentials, query or fragment. |
 | `publicSubmit` | false | Also accept `POST /transactions` on the read listener. Needs `publicRead`. |
 | `publicSubmitRate` | 10 | Requests per second for public `POST /transactions`, separate from reads. `0` removes the limit. |
@@ -139,7 +138,10 @@ choice costs is in [Storage](storage.md#what-a-node-keeps).
 
 | Key | Default | Meaning |
 |---|---|---|
-| `servingMaxConcurrent` | 64 | Content requests served to peers at once. Further requests wait. |
+| `servingMaxConcurrent` | 64 | Volumes served at once, to peers and web readers together. Further requests wait in [one queue](networking.md#one-serving-queue). |
+| `servingBandwidth` | 0 | Bytes per second of Volumes the node serves, to peers and web readers together. Set it a little under the real line. `0` removes the limit. |
+| `servingWeightPerGiB` | 1 | What each GiB of a peer's standing weighs while requests wait, in the unit shares are weighted in. `0` gives standing no weight. |
+| `servingRestWeight` | 1 | What every request with no share and no standing weighs together, in that unit. Above 0. |
 | `servingMaxInFlightVolumeBytes` | 134217728 (128 MiB) | Bytes of Volumes the node reads or sends to peers at once. |
 | `maxAcquisitionBytes` | 268435456 (256 MiB) | Bytes of fetched content the node's fetches hold in memory at once, all chains together. At least what one block's fetch may hold. |
 

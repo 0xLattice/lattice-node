@@ -30,7 +30,7 @@ func makePublicReadApplication(
     providers: @escaping VolumeProvidersLookup = { _ in nil },
     submit: PublicSubmit? = nil,
     fetches: PublicVolumeFetches? = nil,
-    line: ServingLine = ServingLine()
+    serving: WebServing = .unqueued
 ) -> Application<RouterResponder<BasicRequestContext>> {
     // This listener faces the public internet with nothing in front of it, so
     // it carries its own arrival-rate ceilings.
@@ -75,7 +75,7 @@ func makePublicReadApplication(
         providers: providers,
         acceptsSubmit: submit != nil,
         fetches: fetches,
-        line: line,
+        serving: serving,
         healthSnapshot: { await health.value() }
     )
     if let submit {
@@ -121,35 +121,15 @@ private func decode<Value: Decodable>(
 }
 
 /// A complete Volume archive, immutable by its CID.
-private func volumeArchiveResponse(_ archive: ByteBuffer, _ cid: String, on line: ServingLine) -> Response {
+private func volumeArchiveResponse(_ archive: ByteBuffer, under held: WebServing.Held) -> Response {
     Response(
         status: .ok,
         headers: [
             .contentType: "application/vnd.lattice.volume",
             .cacheControl: immutableCacheControl,
         ],
-        body: paced(archive, cid, on: line)
+        body: served(archive, under: held)
     )
-}
-
-/// A body sent a turn of the line at a time, and no faster than its reader
-/// takes it: one that is slow, or gone, holds up no other.
-private func paced(_ body: ByteBuffer, _ cid: String?, on line: ServingLine) -> ResponseBody {
-    ResponseBody(contentLength: body.readableBytes) { writer in
-        var left = body
-        while let part = left.readSlice(length: min(left.readableBytes, ServingLine.turnBytes)), part.readableBytes > 0 {
-            try await line.turn(cid, bytes: part.readableBytes)
-            try await writer.write(part)
-        }
-        try await writer.finish(nil)
-    }
-}
-
-/// Waits for a place on the line before anything is read into memory.
-private func begin(_ cid: String?, on line: ServingLine) async throws {
-    guard try await line.begin(cid) else {
-        throw HTTPError(.serviceUnavailable, headers: [.retryAfter: "1"], message: "busy")
-    }
 }
 
 /// Generic over the context so the loopback application keeps
@@ -163,7 +143,7 @@ func addPublicReadRoutes<Context: RequestContext>(
     providers: @escaping VolumeProvidersLookup,
     acceptsSubmit: Bool,
     fetches: PublicVolumeFetches? = nil,
-    line: ServingLine = ServingLine(),
+    serving: WebServing = .unqueued,
     healthSnapshot: @Sendable @escaping () async -> NodeStatusResponse
 ) {
     // /health is the public, non-mutating status: readSnapshot() never enters
@@ -211,9 +191,11 @@ func addPublicReadRoutes<Context: RequestContext>(
         guard let cid = context.parameters.get("cid"), isPlausibleCID(cid) else {
             throw HTTPError(.badRequest)
         }
-        try await begin(cid, on: line)
+        // The slot comes before anything is read into memory. One that
+        // ends in no answer is given back when `held` is dropped.
+        let held = try await serving.begin(cid)
         if let archive = await service.completeVolumeArchive(rootCID: cid) {
-            return volumeArchiveResponse(ByteBuffer(bytes: archive), cid, on: line)
+            return volumeArchiveResponse(ByteBuffer(bytes: archive), under: held)
         }
         // One this node does not hold, read from peers when the operator
         // allows it (`--public-read-fetches`). A reader that goes away
@@ -224,7 +206,7 @@ func addPublicReadRoutes<Context: RequestContext>(
         let close: HTTPFields = [.connection: "close"]
         switch try await request.body.consumeWithCancellationOnInboundClose({ _ in await fetches.archive(cid) }) {
         case .archive(let read):
-            var response = volumeArchiveResponse(read, cid, on: line)
+            var response = volumeArchiveResponse(read, under: held)
             response.headers[.connection] = "close"
             return response
         case .busy:
@@ -249,7 +231,7 @@ func addPublicReadRoutes<Context: RequestContext>(
             throw HTTPError(.badRequest)
         }
         // Several shares may be in one body, so it goes with the rest.
-        try await begin(nil, on: line)
+        let held = try await serving.begin(nil)
         let records = await service.completeVolumeRecords(rootCIDs: cids)
         return Response(
             status: .ok,
@@ -258,7 +240,7 @@ func addPublicReadRoutes<Context: RequestContext>(
                 // A CID left out may be held later.
                 .cacheControl: records.complete ? immutableCacheControl : statusCacheControl,
             ],
-            body: paced(ByteBuffer(bytes: records.body), nil, on: line)
+            body: served(ByteBuffer(bytes: records.body), under: held)
         )
     }
     router.get("accounts/:owner") { request, context in

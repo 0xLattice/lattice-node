@@ -65,15 +65,6 @@
       }
     },
     {
-      "identity" : "ivy2",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/0xLattice/Ivy2.git",
-      "state" : {
-        "revision" : "285b2e9548d0fce103726a4b935b5fa0836708de",
-        "version" : "3.4.0"
-      }
-    },
-    {
       "identity" : "lattice",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/0xLattice/Lattice.git",
