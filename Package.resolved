@@ -1,5 +1,5 @@
 {
-  "originHash" : "36954709439d67e6774857c8789d3949a7342d979a9145990e87b64ed87e96de",
+  "originHash" : "4f32ee03051ddebc288817e21e99c27eb026751325f7835be96b55109d9d1975",
   "pins" : [
     {
       "identity" : "arraytrie",
@@ -62,6 +62,15 @@
       "state" : {
         "revision" : "eebb5ecf8a39beea87401f014fdf87f0ce5b159d",
         "version" : "2.25.0"
+      }
+    },
+    {
+      "identity" : "ivy2",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/0xLattice/Ivy2.git",
+      "state" : {
+        "revision" : "e99259d49378ab92a80837ca68924a29503cc747",
+        "version" : "3.5.1"
       }
     },
     {
