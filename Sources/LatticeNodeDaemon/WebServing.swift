@@ -2,6 +2,7 @@ import Foundation
 import Hummingbird
 import Ivy
 import LatticeNode
+import Synchronization
 
 /// The HTTP listeners' way into the node's one serving queue. A Volume read
 /// over HTTP waits for a slot beside every peer's request and is charged to
@@ -19,41 +20,46 @@ struct WebServing: Sendable {
 
     /// Web reads waiting for a slot. Peers' requests wait in Ivy, bounded by
     /// their sessions; readers on the web are bounded here.
-    private final class Waiting: @unchecked Sendable {
-        private let lock = NSLock()
-        private var count = 0
+    private final class Waiting: Sendable {
+        private let count = Mutex(0)
 
         func enter(limit: Int) -> Bool {
-            lock.withLock {
-                guard limit == 0 || count < limit else { return false }
-                count += 1
+            count.withLock {
+                guard limit == 0 || $0 < limit else { return false }
+                $0 += 1
                 return true
             }
         }
 
-        func leave() { lock.withLock { count -= 1 } }
+        func leave() { count.withLock { $0 -= 1 } }
     }
 
     /// A slot held for one answer, given back with the bytes that left: when
     /// the body is sent, when sending fails, or when the answer is dropped
     /// unsent.
-    final class Held: @unchecked Sendable {
-        private let lock = NSLock()
-        private var turn: ServingTurn?
+    final class Held: Sendable {
+        private let turn: Mutex<ServingTurn?>
         private let finish: @Sendable (ServingTurn, Int) async -> Void
 
         fileprivate init(_ turn: ServingTurn, _ finish: @escaping @Sendable (ServingTurn, Int) async -> Void) {
-            self.turn = turn
+            self.turn = Mutex(turn)
             self.finish = finish
         }
 
         func done(bytes: Int) async {
-            guard let turn = lock.withLock({ () -> ServingTurn? in defer { self.turn = nil }; return self.turn }) else { return }
+            guard let turn = take() else { return }
             await finish(turn, bytes)
         }
 
+        private func take() -> ServingTurn? {
+            turn.withLock { held in
+                defer { held = nil }
+                return held
+            }
+        }
+
         deinit {
-            guard let turn else { return }
+            guard let turn = take() else { return }
             let finish = finish
             Task { await finish(turn, 0) }
         }
