@@ -750,6 +750,7 @@ set them sets them again after a restart.
 | `name` | string | The share's name. |
 | `weight` | number | Its weight. Volumes in no share have a weight of 1 together. |
 | `volumes` | number | How many Volumes it covers. |
+| `peer` | string | Whose standing the weight is for. Absent when the weight is fixed. |
 
 ### `PUT /serving-shares/:name`
 
@@ -765,12 +766,13 @@ for its weight.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `weight` | number | Above 0. |
+| `weight` | number | Above 0. With `peer`, for each GiB of its standing. |
 | `volumes` | array of string | Root CIDs of the Volumes it covers. |
+| `peer` | string | Optional. A peer's key, as in [Serving credit](#serving-credit). |
 
 **Response**: every share, as [`GET /serving-shares`](#get-serving-shares).
 
-**Errors**: `400` `invalidShare` or `invalidCID`.
+**Errors**: `400` `invalidShare`, `invalidCID` or `invalidPeer`.
 
 ### `DELETE /serving-shares/:name`
 

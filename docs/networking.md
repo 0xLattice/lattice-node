@@ -270,8 +270,14 @@ gets what:
   each has. What one does not use, the others get.
 - Volumes in no share are served together, with a weight of 1. So are answers
   of `GET /volumes`, which may hold Volumes of several shares.
-- At most 256 readers of one share wait to begin. Past that a reader gets
-  `503` with `Retry-After`.
+- A share may be a peer's. Its weight is then for each GiB of that peer's
+  [standing](#serving-standing), and follows it: a node that serves this one
+  well has its Volumes served first to web readers too, and twice the standing
+  is twice the part. Until that comes to more than 1, they go with the rest.
+  What web readers are sent does not lower the standing, as anyone can pose as
+  one.
+- At most `publicReadWaiting` readers of one share (256 by default) wait to
+  begin. Past that a reader gets `503` with `Retry-After`.
 
 It does not limit other public reads or content served to peers. Peers are
 ranked by their own [standing](#serving-standing).
@@ -301,7 +307,9 @@ waiting requests share freed slots by weight, and a peer's weight grows with
 its standing:
 
 - bytes the operator credited it, plus
-- verified content it served this node, less
+- verified content it served this node, for its chains or as asked with
+  `GET /fetch/:cid` (not what the public read port read for others: a peer
+  could ask there for its own), less
 - Volume archive bytes this node served it, contended or not.
 
 Standing is never below zero, does not decay and is not capped.

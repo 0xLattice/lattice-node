@@ -30,8 +30,12 @@ extension NodeRuntime {
     /// and not stored: an application validates it, then pins it if it
     /// keeps it. Nil when no peer serves it; throws `busy` when this node's
     /// own content budget had no room to read it.
+    ///
+    /// The peer that served it is credited for it, as for the chain's own
+    /// content. The bounded read below credits nobody: it is for the public
+    /// port, where a peer could ask for its own content to earn standing.
     public func fetchVolume(_ root: String) async throws -> SerializedVolume? {
-        try await fetchVolume(root, maximumArchiveBytes: .max, maximumEntries: .max)
+        try await fetch(root, maximumArchiveBytes: .max, maximumEntries: .max, credited: true)
     }
 
     /// `fetchVolume(_:)`, refusing a Volume whose archive is larger than
@@ -40,13 +44,25 @@ extension NodeRuntime {
     public func fetchVolume(
         _ root: String, maximumArchiveBytes: Int, maximumEntries: Int
     ) async throws -> SerializedVolume? {
+        try await fetch(root, maximumArchiveBytes: maximumArchiveBytes, maximumEntries: maximumEntries, credited: false)
+    }
+
+    /// A Volume read from peers and checked; `credited`, to its server's
+    /// standing.
+    private func fetch(
+        _ root: String, maximumArchiveBytes: Int, maximumEntries: Int, credited: Bool
+    ) async throws -> SerializedVolume? {
         guard !maintenanceTimer.isCancelled else { throw NodeRuntimeError.stopped }
         let answer = await ivy.fetchVolume(
             rootCID: root, maximumArchiveBytes: maximumArchiveBytes, maximumEntries: maximumEntries
         )
         if answer.failure == .localCapacityUnavailable { throw NodeRuntimeError.busy }
         let volume = SerializedVolume(root: answer.rootCID, entries: answer.entries)
-        return volume.root == root && (try? volume.validate()) != nil ? volume : nil
+        guard volume.root == root, (try? volume.validate()) != nil else { return nil }
+        if credited, let peer = answer.servedBy {
+            await ivy.tally.recordUsefulReceived(peer: peer, bytes: volume.entries.values.reduce(0) { $0 + $1.count })
+        }
+        return volume
     }
 
     public func unpinVolume(_ root: String) async throws {

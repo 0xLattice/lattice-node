@@ -111,6 +111,7 @@ How a node uses them is in [Networking](networking.md#how-a-node-finds-peers).
 | `publicReadMaxRate` | 200 | Requests per second the read listener accepts, all clients together. `0` removes the limit. |
 | `publicReadFetches` | 4 | Volumes the read listener reads from peers at once for readers. `0` serves only what the node holds. |
 | `publicReadBandwidth` | 0 | Bytes per second of Volumes the read listener sends, all readers together, [shared by weight](networking.md#sharing-the-public-read-line) while more is asked for. Set it a little under the real line. `0` removes the limit. |
+| `publicReadWaiting` | 256 | With `publicReadBandwidth`, readers of one share that may wait to begin. Past it a reader gets `503`. `0` removes the limit. |
 | `publicReadURL` | none | This host's public read URL, declared for every chain it hosts. Absolute `https://` or `http://`, with a host and no credentials, query or fragment. |
 | `publicSubmit` | false | Also accept `POST /transactions` on the read listener. Needs `publicRead`. |
 | `publicSubmitRate` | 10 | Requests per second for public `POST /transactions`, separate from reads. `0` removes the limit. |

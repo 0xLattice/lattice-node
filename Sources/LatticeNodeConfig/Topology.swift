@@ -193,6 +193,9 @@ extension Topology {
         if let publicReadFetches, publicReadFetches < 0 {
             throw CtlError("publicReadFetches must be nonnegative")
         }
+        if let publicReadWaiting, publicReadWaiting < 0 {
+            throw CtlError("publicReadWaiting must be nonnegative")
+        }
         if publicSubmit == true, publicRead == nil {
             throw CtlError("publicSubmit requires publicRead")
         }

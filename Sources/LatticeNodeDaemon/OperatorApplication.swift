@@ -281,7 +281,8 @@ private func addOperatorWriteRoutes(
             throw HTTPError(.badRequest, message: "invalidShare")
         }
         guard input.volumes.allSatisfy(isPlausibleCID) else { throw HTTPError(.badRequest, message: "invalidCID") }
-        await line.set(name, .init(weight: input.weight, volumes: Set(input.volumes)))
+        if let peer = input.peer, !ServingLedger.isPeer(peer) { throw HTTPError(.badRequest, message: "invalidPeer") }
+        await line.set(name, .init(weight: input.weight, volumes: Set(input.volumes), peer: input.peer))
         return try json(ServingSharesResponse(await line.shares), request: request, context: context)
     }
     router.delete("serving-shares/:name") { request, context in

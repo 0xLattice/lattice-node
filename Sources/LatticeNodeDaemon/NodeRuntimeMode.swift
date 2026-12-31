@@ -59,7 +59,10 @@ extension LatticeNodeCommand {
         }
         // The loopback API and the remote operator listener: one set of
         // routes, each listener with its own credentials.
-        let line = ServingLine(bytesPerSecond: publicReadBandwidth)
+        let ledger = runtime.servingLedger
+        let line = ServingLine(bytesPerSecond: publicReadBandwidth, maximumWaiting: publicReadWaiting) {
+            ledger.current(peer: $0)
+        }
         let operatorApplication = { (host: String, port: Int, access: OperatorAccess) in
             makeApplication(
                 reads: runtime.reads,
