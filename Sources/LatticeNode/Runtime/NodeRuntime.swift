@@ -101,6 +101,7 @@ public final class NodeRuntime: Sendable {
     let maintenanceTimer: Task<Void, Never>
     /// Read URLs other hosts declare, found through their provider records.
     let readEndpoints: ReadEndpointDirectory
+    let providerLookups: VolumeProviderLookups
     /// The peers remembered across restarts; nil for a node told to connect
     /// to no one, which neither remembers nor redials anyone.
     let peerMemory: PeerMemory?
@@ -410,6 +411,10 @@ public final class NodeRuntime: Sendable {
             ownKey: configuration.processPublicKey
         )
         self.readEndpoints = readEndpoints
+        self.providerLookups = VolumeProviderLookups { cid in
+            await ivy.discoverProviderAddresses(rootCID: cid)
+                .flatMap(\.webAddresses).filter { $0.via == nil }.map(\.url)
+        }
         // The overlay's own list is what is dialled from the start; the seeds
         // only on need. With neither, the operator chose an isolated node: it
         // keeps no memory of peers either. A seed is remembered like any

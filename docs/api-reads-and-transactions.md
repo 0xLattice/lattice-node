@@ -994,6 +994,39 @@ How many such reads run at once is the operator's setting
 
 **Errors**: `400` for a value that is not a CID; `404` and `503` as above.
 
+### `GET /api/providers/:cid`
+
+The nodes that announce holding a Volume, found through the overlay's
+provider records, by the web addresses they declare (`webSocketURL`). For a
+page that will fetch the Volume from them.
+
+**Request**
+
+| Parameter | In | Meaning |
+|---|---|---|
+| `cid` | path | The Volume's root CID. |
+
+**Response**
+
+```json
+{ "cid": "<cid>", "webAddresses": ["wss://node.example.org/ivy"] }
+```
+
+| Field | Type | Meaning |
+|---|---|---|
+| `webAddresses` | array of strings | This node's own address first when its operator pinned the Volume, then the others'. Empty when none is known. |
+
+- What was found is reused for 10 seconds, so a node that just announced may be
+  missing for that long. One that went away is named until its record expires.
+- The addresses are **not verified**. Check what each serves against the CID,
+  and do not dial a non-public host on a third party's behalf.
+- A holder that declares no web address is not listed.
+- A record lasts until it expires, so a listed node may have dropped the
+  Volume.
+
+**Errors**: `400` for a value that is not a CID; `503` with `Retry-After: 1`
+when too many searches are running.
+
 ### `GET /volumes`
 
 Several Volumes in one request, for a client that already knows several

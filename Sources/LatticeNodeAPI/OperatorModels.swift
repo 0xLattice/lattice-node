@@ -36,9 +36,9 @@ public struct ChainPeers: Codable, Sendable, Equatable {
 public struct Topology: Codable, Sendable {
     package enum CodingKeys: String, CodingKey, CaseIterable {
         case listen, rpc, webSocket, peers, publicRead, externalAddress
-        case publicReadRate, publicReadExpensiveRate, publicReadMaxRate, publicReadFetches
+        case publicReadRate, publicReadExpensiveRate, publicReadMaxRate, publicReadFetches, publicReadWaiting
         case publicReadURL, webSocketURL, publicSubmit, publicSubmitRate, minRelayFee
-        case servingMaxConcurrent, servingMaxInFlightVolumeBytes, maxAcquisitionBytes, blockBodies, state, stateWindow, stateWindows, finalityWindow, finalityWindows, announceLifetime, connectBatch
+        case servingMaxConcurrent, servingMaxInFlightVolumeBytes, servingBandwidth, servingWeightPerGiB, servingRestWeight, maxAcquisitionBytes, blockBodies, state, stateWindow, stateWindows, finalityWindow, finalityWindows, announceLifetime, connectBatch
         case hostedChains, rpcAllowedOrigins, operatorListen, operatorTokens, operatorAllowedOrigins
     }
     public var listen: UInt16
@@ -72,6 +72,9 @@ public struct Topology: Codable, Sendable {
     /// readers when the node does not hold them (`--public-read-fetches`).
     /// Absent = the node's default; `0` = only what the node holds.
     public var publicReadFetches: Int?
+    /// Readers of the public read listener that may wait for a serving slot
+    /// (`--public-read-waiting`). Absent = the node's default; `0` = no limit.
+    public var publicReadWaiting: Int?
     /// This host's public read URL (the node's `--public-read-url`), declared
     /// for every level it hosts. Absent = none declared.
     public var publicReadURL: String?
@@ -92,6 +95,15 @@ public struct Topology: Codable, Sendable {
     /// Content-serving limits (`--serving-max-*`). Absent = the node's defaults.
     public var servingMaxConcurrent: Int?
     public var servingMaxInFlightVolumeBytes: Int?
+    /// Bytes a second of Volumes the node serves, to peers and web readers
+    /// together (`--serving-bandwidth`). Absent or `0` = no limit.
+    public var servingBandwidth: Double?
+    /// What each GiB of a peer's standing weighs when serving is contended
+    /// (`--serving-weight-per-gib`), and what every request with no share
+    /// and no standing weighs together (`--serving-rest-weight`), both in
+    /// the unit shares are weighted in. Absent = 1.
+    public var servingWeightPerGiB: Double?
+    public var servingRestWeight: Double?
     /// Bytes of fetched content the node's fetches hold in memory at once,
     /// every hosted chain together (`--max-acquisition-bytes`). Absent =
     /// the node's default.

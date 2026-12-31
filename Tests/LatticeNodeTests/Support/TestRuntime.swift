@@ -33,7 +33,8 @@ extension XCTestCase {
 func makeApplication(
     service runtime: NodeRuntime, host: String, port: Int,
     auth: OperatorAccess = .loopback(testOperatorAuth),
-    control: OperatorControl = OperatorControl()
+    control: OperatorControl = OperatorControl(),
+    serving: WebServing? = nil
 ) -> Application<RouterResponder<BasicRequestContext>> {
     makeApplication(
         reads: runtime.reads,
@@ -47,7 +48,9 @@ func makeApplication(
         processStartTime: Date(),
         auth: auth,
         endpoints: { await runtime.chainEndpoints($0) },
-        control: control
+        providers: { await runtime.volumeProviders($0) },
+        control: control,
+        serving: serving ?? WebServing(runtime: runtime)
     )
 }
 
@@ -59,14 +62,16 @@ func makePublicReadApplication(
     limits: PublicReadRateLimits = .default,
     healthClock: @escaping @Sendable () -> Double = PublicReadRateLimiter.monotonicSeconds,
     submit: Bool = false,
-    fetches: PublicVolumeFetches? = nil
+    fetches: PublicVolumeFetches? = nil,
+    serving: WebServing? = nil
 ) -> Application<RouterResponder<BasicRequestContext>> {
     makePublicReadApplication(
         reads: runtime.reads, levelReads: { Array(runtime.levelReads.values) }, host: host, port: port,
         peers: { ExplorerPeersResponse(count: runtime.peerCount, peers: []) },
-        limits: limits, healthClock: healthClock, endpoints: { await runtime.chainEndpoints($0) },
+        limits: limits, healthClock: healthClock, endpoints: { await runtime.chainEndpoints($0) }, providers: { await runtime.volumeProviders($0) },
         submit: submit ? { @Sendable request in try await runtime.submitPublicTransaction(request) } : nil,
-        fetches: fetches
+        fetches: fetches,
+        serving: serving ?? WebServing(runtime: runtime)
     )
 }
 

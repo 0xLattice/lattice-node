@@ -30,8 +30,12 @@ extension NodeRuntime {
     /// and not stored: an application validates it, then pins it if it
     /// keeps it. Nil when no peer serves it; throws `busy` when this node's
     /// own content budget had no room to read it.
+    ///
+    /// The peer that served it is credited for it, as for the chain's own
+    /// content. The bounded read below credits nobody: it is for the public
+    /// port, where a peer could ask for its own content to earn standing.
     public func fetchVolume(_ root: String) async throws -> SerializedVolume? {
-        try await fetchVolume(root, maximumArchiveBytes: .max, maximumEntries: .max)
+        try await fetch(root, maximumArchiveBytes: .max, maximumEntries: .max, credited: true)
     }
 
     /// `fetchVolume(_:)`, refusing a Volume whose archive is larger than
@@ -40,13 +44,47 @@ extension NodeRuntime {
     public func fetchVolume(
         _ root: String, maximumArchiveBytes: Int, maximumEntries: Int
     ) async throws -> SerializedVolume? {
+        try await fetch(root, maximumArchiveBytes: maximumArchiveBytes, maximumEntries: maximumEntries, credited: false)
+    }
+
+    /// A Volume read from peers and checked; `credited`, to its server's
+    /// standing.
+    private func fetch(
+        _ root: String, maximumArchiveBytes: Int, maximumEntries: Int, credited: Bool
+    ) async throws -> SerializedVolume? {
         guard !maintenanceTimer.isCancelled else { throw NodeRuntimeError.stopped }
         let answer = await ivy.fetchVolume(
             rootCID: root, maximumArchiveBytes: maximumArchiveBytes, maximumEntries: maximumEntries
         )
         if answer.failure == .localCapacityUnavailable { throw NodeRuntimeError.busy }
         let volume = SerializedVolume(root: answer.rootCID, entries: answer.entries)
-        return volume.root == root && (try? volume.validate()) != nil ? volume : nil
+        guard volume.root == root, (try? volume.validate()) != nil else { return nil }
+        if credited, let peer = answer.servedBy {
+            await ivy.tally.recordUsefulReceived(peer: peer, bytes: volume.entries.values.reduce(0) { $0 + $1.count })
+        }
+        return volume
+    }
+
+    // MARK: - Serving
+
+    /// Waits with every peer's request for a slot to serve `rootCID` over
+    /// HTTP; nil when the caller is cancelled or the node stops.
+    public func takeServingTurn(rootCID: String) async -> ServingTurn? {
+        await ivy.takeServingTurn(rootCID: rootCID, requester: "web")
+    }
+
+    public func finishServingTurn(_ turn: ServingTurn, bytes: Int) async {
+        await ivy.finishServingTurn(turn, bytes: bytes)
+    }
+
+    /// Weights `volumes` as one account when serving is contended; a weight
+    /// that is not positive removes the share.
+    public func setServingShare(name: String, weight: Double, volumes: [String]) async {
+        await ivy.setServingShare(name: name, weight: weight, roots: volumes)
+    }
+
+    public func servingShares() async -> [String: ServingShare] {
+        await ivy.servingShares
     }
 
     public func unpinVolume(_ root: String) async throws {
@@ -409,6 +447,21 @@ extension NodeRuntime {
             committed: { await parentReads.committedChild(directory: chainPath[chainPath.count - 1]) },
             found: { await readEndpoints.lookup(chainPath) }
         )
+    }
+
+    /// The web addresses of the nodes announcing that they hold `cid`, this
+    /// node's own first when the operator pinned it here. A relay's address
+    /// is left out: it reaches a holder, and is not where the holder serves.
+    /// Nil when `VolumeProviderLookups.limit` searches are already out.
+    public func volumeProviders(_ cid: String) async -> VolumeProviders? {
+        guard let found = await providerLookups.addresses(cid) else { return nil }
+        var addresses: [String] = []
+        if let own = configuration.webSocketURL, configuration.announcePins,
+           await storage.operatorPins().contains(cid) {
+            addresses.append(own)
+        }
+        for address in found where !addresses.contains(address) { addresses.append(address) }
+        return VolumeProviders(cid: cid, webAddresses: addresses)
     }
 
     /// The parent's commitment and the hosts' answers are independent

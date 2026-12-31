@@ -35,7 +35,7 @@ let package = Package(
         .package(url: "https://github.com/0xLattice/Multikey.git", exact: "1.1.0"),
         .package(
             url: "https://github.com/0xLattice/Ivy2.git",
-            exact: "3.4.0"
+            exact: "3.5.0"
         ),
         .package(
             url: "https://github.com/0xLattice/Tally.git",

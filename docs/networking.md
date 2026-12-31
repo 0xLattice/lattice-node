@@ -256,6 +256,16 @@ fields plus `acceptsSubmit`) before its `.response.v1`. A reader that does
 not know v2 drops the unknown topic and still gets the URL, and a v1 answer
 alone counts as not accepting submits.
 
+### Volumes over the read listener
+
+Volumes read over the read listener (`GET /volumes/:cid` and `GET /volumes`)
+wait in the node's [one serving queue](#one-serving-queue) beside peers'
+requests, and count against the same limits. At most `publicReadWaiting`
+readers (256 by default) wait for a slot. Past that a reader gets `503` with
+`Retry-After` and can go to another node. A reader keeps its slot until its
+answer is sent, and no longer than a peer's request may take, so slow readers
+hold up nobody.
+
 ### Public submit
 
 Whether a node accepts transactions from the public is its operator's
@@ -274,15 +284,70 @@ every hosted chain, with the same answers as the operator route
   `submitEndpoints` of `GET /api/chain/endpoints`, and
   `GET /api/chain/info` reports `acceptsSubmit`.
 
+## One serving queue
+
+Every Volume the node serves goes through one queue, whether a peer asked for
+it over the overlay or a reader over the read listener. Serving is free while
+there is room: a request is served at once, whoever asks. There is no room
+when all `servingMaxConcurrent` slots are busy, or when the node has sent as
+much as `servingBandwidth` allows. Then requests wait, none is refused, and
+what frees up is shared by weight among the accounts that have requests
+waiting:
+
+| Account | Who is charged to it | Weight |
+|---|---|---|
+| A share | Any request for a Volume the share covers, whoever asks | What the operator set with `PUT /serving-shares/:name` |
+| A peer | That peer's other requests, while its standing weighs at least what the rest does | `servingWeightPerGiB` for each GiB of its [standing](#serving-standing) |
+| The rest | Everything else: peers with too little standing, readers of Volumes in no share | `servingRestWeight`, for all of them together |
+
+- Each waiting account gets bytes in proportion to its weight. What one does
+  not use, the others get.
+- Weights are in one unit, which the operator chooses: say, coin a block. A
+  share is then worth what its publisher pays, a GiB of standing what the
+  operator would sell a GiB for, and the rest what the operator gives
+  strangers.
+- A peer's weight is in direct proportion to its standing, so standing split
+  over several keys weighs no more. The rest has one weight however many ask,
+  so new keys gain nothing. Inside an account, those asking take turns.
+- A request is charged to whichever of its accounts has had least for its
+  weight. So a share or standing never makes a request wait longer than it
+  would have with neither.
+- What a share serves does not lower the asking peer's standing. Nor does
+  what readers on the web are sent, as anyone can pose as one.
+- The node's own reads take a free slot without waiting.
+
+Without `servingBandwidth` the node cannot tell that the line is full until
+its slots are, and the network shares the line by connections meanwhile. Set
+it a little under the real line, and weights decide.
+
+### Building on the queue
+
+An application that serves data for others (a CDN, a backup network, a
+gateway) runs beside the node and uses the operator API. It needs no code in
+the node and no queue of its own:
+
+| It wants | It calls |
+|---|---|
+| The node to hold and announce content | `POST /pins`, `DELETE /pins/:cid` |
+| Content from the network | `GET /fetch/:cid` |
+| A publisher's content served by what the publisher pays | `PUT /serving-shares/:name`, one share for each publisher or release |
+| A peer served by what it paid | `POST /serving-credit` |
+| What each share was sent | `GET /serving-shares` (`servedBytes`) |
+
+The node knows nothing of coin or of the application. It follows weights, and
+whoever sets them decides what they mean. Several applications may set shares
+on one node. Each keeps to names of its own.
+
 ## Serving standing
 
-Serving content to peers is free while a slot is free. Under contention,
-waiting requests share freed slots by weight, and a peer's weight grows with
-its standing:
+A peer's standing is what it has given this node, less what it has taken:
 
 - bytes the operator credited it, plus
-- verified content it served this node, less
-- Volume archive bytes this node served it, contended or not.
+- verified content it served this node, for its chains or as asked with
+  `GET /fetch/:cid` (not what the read listener read for others: a peer
+  could ask there for its own), less
+- Volume archive bytes this node served it on its own account or with the
+  rest, contended or not.
 
 Standing is never below zero, does not decay and is not capped.
 

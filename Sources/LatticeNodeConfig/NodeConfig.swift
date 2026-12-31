@@ -26,6 +26,7 @@ extension Topology {
         if let rate = publicReadExpensiveRate { arguments += ["--public-read-expensive-rate", String(rate)] }
         if let rate = publicReadMaxRate { arguments += ["--public-read-max-rate", String(rate)] }
         if let fetches = publicReadFetches { arguments += ["--public-read-fetches", String(fetches)] }
+        if let waiting = publicReadWaiting { arguments += ["--public-read-waiting", String(waiting)] }
         if let url = publicReadURL { arguments += ["--public-read-url", url] }
         if let url = webSocketURL { arguments += ["--websocket-url", url] }
         arguments += publicSubmissionArguments

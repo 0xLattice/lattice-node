@@ -28,6 +28,9 @@ struct OverlayConfiguration {
                 // minPeerKeyBits, not this bucket.
                 maxConnectionsPerNetgroup: configuration.overlayMaxConnectionsPerNetgroup,
                 maxConcurrentContentRequests: configuration.contentServing.maxConcurrent,
+                servingBytesPerSecond: configuration.contentServing.bytesPerSecond,
+                servingWeightPerGiB: configuration.contentServing.weightPerGiB,
+                servingRestWeight: configuration.contentServing.restWeight,
                 minPeerKeyBits: configuration.minPeerKeyBits,
                 maxInFlightVolumeBytes: configuration.contentServing.maxInFlightVolumeBytes,
                 providerReach: configuration.providerWalkSessions > 0 ? .walk : .connectedPeers,

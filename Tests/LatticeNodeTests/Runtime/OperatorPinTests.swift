@@ -6,6 +6,10 @@ import VolumeBroker
 import XCTest
 import cashew
 @testable import LatticeNode
+import Hummingbird
+import HummingbirdTesting
+import LatticeNodeAPI
+@testable import LatticeNodeDaemon
 
 /// Operator pins: a Volume the operator names by CID is held, served and
 /// announced until the operator unpins it, whatever it is.
@@ -18,18 +22,20 @@ final class OperatorPinTests: XCTestCase {
 
     private func host(
         keyByte: UInt8, peers: [PeerEndpoint] = [], storageDirectory reused: URL? = nil,
-        hosted: [[String]] = [], announcePins: Bool = true, announceLifetime: UInt64 = 1_200
+        hosted: [[String]] = [], announcePins: Bool = true, announceLifetime: UInt64 = 1_200,
+        webSocketURL: String? = nil, maxConnectionsPerNetgroup: Int = 2
     ) throws -> TestNode {
         // No background routing refresh: a node meets only the peers it is
         // given, and finds the rest by lookup.
-        try testNode(keyByte: keyByte, peers: peers, reusing: reused, routingRefreshInterval: .seconds(3_600)) {
+        try testNode(keyByte: keyByte, peers: peers, reusing: reused, routingRefreshInterval: .seconds(3_600),
+                     maxConnectionsPerNetgroup: maxConnectionsPerNetgroup) {
             try NodeConfiguration(
                 chainPath: ["Nexus"],
                 storagePath: $0.storagePath,
                 privateKeyHex: $0.privateKeyHex,
                 listenPort: $0.listenPort,
                 rpcPort: $0.rpcPort,
-                webSocket: .off,
+                webSocket: webSocketURL == nil ? .off : .required(NetworkTransportTestPorts.allocate()),
                 bootstrapPeers: peers,
                 // One peer is enough: a node does not go looking for others.
                 peerTarget: 1,
@@ -37,7 +43,8 @@ final class OperatorPinTests: XCTestCase {
                 peerSearchInterval: 3_600,
                 announceLifetime: announceLifetime,
                 announcePins: announcePins,
-                hostedChildren: hosted
+                hostedChildren: hosted,
+                webSocketURL: webSocketURL
             )
         }
     }
@@ -114,6 +121,71 @@ final class OperatorPinTests: XCTestCase {
             XCTFail("a stopped node pins nothing")
         } catch NodeRuntimeError.stopped {}
     }
+
+    /// A reader asking any node who holds a pinned Volume is given the web
+    /// addresses its holders declared, by a node given neither as a peer; a
+    /// holder names itself first, and an unknown CID has none.
+    func testTheWebAddressesOfAPinnedVolumesHoldersAreFoundFromAnyNode() async throws {
+        let volume = try VolumeImpl<ChainSpec>(node: ChainSpec(
+            maxNumberOfTransactionsPerBlock: 5, maxStateGrowth: 5_555, premine: 5,
+            targetBlockTime: 5_000, initialReward: 5, halvingInterval: 5_555, halfLife: 5
+        ))
+        let root = volume.rawCID
+        let captured = CapturedVolumes()
+        try await volume.store(storer: captured)
+        let volumes = await captured.volumes
+        let entries = try XCTUnwrap(volumes.first { $0.root == root }).entries
+        // Two relays, a holder at each, and the reader at the second, which
+        // finds the first's holder through it. All share one address, of
+        // which a node by default takes few connections.
+        var relays: [PeerEndpoint] = []
+        for keyByte in [UInt8(0xd0), 0xd5] {
+            let (runtime, _) = try await startRewritingDials(try host(keyByte: keyByte, peers: relays, maxConnectionsPerNetgroup: 16))
+            addTeardownBlock { await runtime.stop() }
+            relays.append(PeerEndpoint(
+                publicKey: runtime.configuration.processPublicKey, host: "127.0.0.1",
+                port: runtime.configuration.listenPort
+            ))
+        }
+        let urls = ["wss://one.example/ivy", "wss://two.example/ivy"]
+        var holders: [NodeRuntime] = []
+        for (index, url) in urls.enumerated() {
+            let (runtime, _) = try await startRewritingDials(
+                try host(keyByte: 0xd1 + UInt8(index), peers: [relays[index]], webSocketURL: url,
+                         maxConnectionsPerNetgroup: 16)
+            )
+            addTeardownBlock { await runtime.stop() }
+            try await runtime.pinVolume(root, entries: entries)
+            holders.append(runtime)
+        }
+        let (reader, _) = try await startRewritingDials(try host(keyByte: 0xd4, peers: [relays[1]], maxConnectionsPerNetgroup: 16))
+        addTeardownBlock { await reader.stop() }
+        try await eventually("a node that holds nothing finds both", within: .seconds(30)) {
+            await reader.volumeProviders(root)?.webAddresses.sorted() == urls
+        }
+        try await eventually("a holder names itself first", within: .seconds(30)) {
+            await holders[1].volumeProviders(root)?.webAddresses == urls.reversed()
+        }
+        let app = makePublicReadApplication(service: reader, host: "127.0.0.1", port: 8081)
+        try await app.test(.router) { client in
+            try await client.execute(uri: "/api/providers/\(root)", method: .get) { response in
+                XCTAssertEqual(response.status, .ok)
+                let answer = try JSONDecoder().decode(VolumeProviders.self, from: response.body)
+                XCTAssertEqual(answer.cid, root)
+                XCTAssertEqual(answer.webAddresses.sorted(), urls)
+            }
+            let unknown = try VolumeImpl<ChainSpec>(node: Self.unheld).rawCID
+            try await client.execute(uri: "/api/providers/\(unknown)", method: .get) { response in
+                XCTAssertEqual(try JSONDecoder().decode(VolumeProviders.self, from: response.body).webAddresses, [])
+            }
+            try await client.execute(uri: "/api/providers/no", method: .get) { XCTAssertEqual($0.status, .badRequest) }
+        }
+    }
+
+    private static let unheld = ChainSpec(
+        maxNumberOfTransactionsPerBlock: 3, maxStateGrowth: 3_333, premine: 3,
+        targetBlockTime: 3_000, initialReward: 3, halvingInterval: 3_333, halfLife: 3
+    )
 
     /// A Volume the node does not hold and the operator does not provide
     /// is not pinned, even when a peer holds it: a pin is never read from

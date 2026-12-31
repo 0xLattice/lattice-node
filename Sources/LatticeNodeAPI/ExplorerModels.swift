@@ -244,6 +244,18 @@ public struct ExplorerChainChildren: Codable, Sendable, Equatable {
     }
 }
 
+/// `GET /api/providers/:cid`: the web addresses of the nodes that announce
+/// holding a Volume. Unverified: what each serves is checked by its CID.
+public struct VolumeProviders: Codable, Sendable, Equatable {
+    public let cid: String
+    public let webAddresses: [String]
+
+    public init(cid: String, webAddresses: [String]) {
+        self.cid = cid
+        self.webAddresses = webAddresses
+    }
+}
+
 /// `GET /api/chain/endpoints`: the read URLs declared for a child chain,
 /// UNVERIFIED, beside the child block its parent most recently commits
 /// under its directory (information only: it can be a block the child

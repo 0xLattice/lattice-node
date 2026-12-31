@@ -54,6 +54,9 @@ typealias PublicSubmit = @Sendable (SubmitTransactionRequest) async throws -> Su
 /// `GET /api/chain/endpoints`: a child chain's declared read URLs, or nil (404).
 typealias ChainEndpointsLookup = @Sendable ([String]) async -> ExplorerChainEndpoints?
 
+/// `GET /api/providers/:cid`: who announces holding a Volume, or nil (503) when busy.
+typealias VolumeProvidersLookup = @Sendable (String) async -> VolumeProviders?
+
 func makeApplication(
     reads: ChainReads,
     levelReads: @escaping @Sendable () -> [ChainReads] = { [] },
@@ -66,7 +69,9 @@ func makeApplication(
     processStartTime: Date,
     auth: OperatorAccess,
     endpoints: @escaping ChainEndpointsLookup = { _ in nil },
+    providers: @escaping VolumeProvidersLookup = { _ in nil },
     control: OperatorControl = OperatorControl(),
+    serving: WebServing = .unqueued,
     configure: (Router<BasicRequestContext>) -> Void = { _ in }
 ) -> Application<RouterResponder<BasicRequestContext>> {
     let router = Router()
@@ -84,6 +89,7 @@ func makeApplication(
         reads: ChainReadsByPath(root: reads, levels: levelReads),
         peers: peers,
         endpoints: endpoints,
+        providers: providers,
         acceptsSubmit: true,
         // Loopback reads the live snapshot: `lattice status` and the E2E
         // suites poll this to watch height advance, and the public listener's
@@ -124,7 +130,7 @@ func makeApplication(
             body: ResponseBody(byteBuffer: ByteBuffer(string: body))
         )
     }
-    addOperatorWriteRoutes(to: router, writes: writes, remote: auth.isRemote)
+    addOperatorWriteRoutes(to: router, writes: writes, remote: auth.isRemote, serving: serving)
     addOperatorControlRoutes(to: router, control: control, writes: writes, remote: auth.isRemote)
     configure(router)
     return Application(
@@ -163,7 +169,8 @@ struct OperatorListener: Sendable {
 private func addOperatorWriteRoutes(
     to router: Router<BasicRequestContext>,
     writes service: any OperatorWrites,
-    remote: Bool
+    remote: Bool,
+    serving: WebServing
 ) {
     router.post("transactions") { request, context in
         let input: SubmitTransactionRequest = try await decode(request, context: context, remote: remote)
@@ -262,6 +269,25 @@ private func addOperatorWriteRoutes(
                 standing: try await service.servingLedger.credit(peer: input.peer, bytes: input.bytes)
             )
         }
+    }
+    // Content weighted as one account in the node's serving queue.
+    router.get("serving-shares") { request, context in
+        try json(ServingSharesResponse(await serving.shares()), request: request, context: context)
+    }
+    router.put("serving-shares/:name") { request, context in
+        let input: ServingShareRequest = try await decode(request, context: context, remote: remote)
+        guard let name = context.parameters.get("name"), (1...200).contains(name.utf8.count),
+              input.weight.isFinite, input.weight > 0 else {
+            throw HTTPError(.badRequest, message: "invalidShare")
+        }
+        guard input.volumes.allSatisfy(isPlausibleCID) else { throw HTTPError(.badRequest, message: "invalidCID") }
+        await serving.setShare(name, input.weight, input.volumes)
+        return try json(ServingSharesResponse(await serving.shares()), request: request, context: context)
+    }
+    router.delete("serving-shares/:name") { request, context in
+        if !remote { try requireLoopbackHost(request) }
+        if let name = context.parameters.get("name") { await serving.setShare(name, 0, []) }
+        return try json(ServingSharesResponse(await serving.shares()), request: request, context: context)
     }
     router.delete("pins/:cid") { request, context in
         if !remote { try requireLoopbackHost(request) }

@@ -21,9 +21,15 @@ final class ContentServingLimitsTests: XCTestCase {
     func testOperatorLimitsReachTheOverlay() throws {
         let overlay = try OverlayConfiguration(configuration(ContentServingLimits(
             maxConcurrent: 200,
-            maxInFlightVolumeBytes: 512 * 1024 * 1024
+            maxInFlightVolumeBytes: 512 * 1024 * 1024,
+            bytesPerSecond: 5e6,
+            weightPerGiB: 2,
+            restWeight: 0.5
         ))).overlay
         XCTAssertEqual(overlay.maxConcurrentContentRequests, 200)
+        XCTAssertEqual(overlay.servingBytesPerSecond, 5e6)
+        XCTAssertEqual(overlay.servingWeightPerGiB, 2)
+        XCTAssertEqual(overlay.servingRestWeight, 0.5)
         XCTAssertEqual(overlay.maxInFlightVolumeBytes, 512 * 1024 * 1024)
     }
 

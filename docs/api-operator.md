@@ -730,6 +730,55 @@ crash loses only the changes since the last write, never a credit. The file
 must move with the data directory: a node started without it starts with no
 standings. Fields in it that the node does not know are ignored.
 
+## Serving shares
+
+Content weighted as one account in the node's serving queue, for peers and
+web readers alike. What a share does is in
+[Networking](networking.md#one-serving-queue). Shares are kept in memory, so
+whatever set them sets them again after a restart.
+
+### `GET /serving-shares`
+
+**Response**: the shares, by name.
+
+```json
+{"shares": [{"name": "app", "weight": 3, "volumes": 41, "servedBytes": 1048576}]}
+```
+
+| Field | Type | Meaning |
+|---|---|---|
+| `name` | string | The share's name. |
+| `weight` | number | Its weight, in the unit of `servingRestWeight` and `servingWeightPerGiB`. |
+| `volumes` | number | How many Volumes it covers. |
+| `servedBytes` | number | Volume bytes served on its account since it was first set. |
+
+### `PUT /serving-shares/:name`
+
+Sets a share, replacing the one of that name. The name is 1 to 200 bytes. A
+Volume may be in several shares, and is served from whichever has had least
+for its weight.
+
+**Request**
+
+```json
+{"weight": 3, "volumes": ["<root CID>"]}
+```
+
+| Field | Type | Meaning |
+|---|---|---|
+| `weight` | number | Above 0. |
+| `volumes` | array of string | Root CIDs of the Volumes it covers. |
+
+**Response**: every share, as [`GET /serving-shares`](#get-serving-shares).
+
+**Errors**: `400` `invalidShare`, `invalidCID` or `invalidPeer`.
+
+### `DELETE /serving-shares/:name`
+
+Removes a share. Removing one that is not set does nothing.
+
+**Response**: every share, as [`GET /serving-shares`](#get-serving-shares).
+
 ## Logs and disk
 
 ### `GET /logs`

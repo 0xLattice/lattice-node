@@ -59,6 +59,7 @@ extension LatticeNodeCommand {
         }
         // The loopback API and the remote operator listener: one set of
         // routes, each listener with its own credentials.
+        let serving = WebServing(runtime: runtime, maximumWaiting: publicReadWaiting)
         let operatorApplication = { (host: String, port: Int, access: OperatorAccess) in
             makeApplication(
                 reads: runtime.reads,
@@ -72,7 +73,9 @@ extension LatticeNodeCommand {
                 processStartTime: processStartTime,
                 auth: access,
                 endpoints: { await runtime.chainEndpoints($0) },
-                control: control
+                providers: { await runtime.volumeProviders($0) },
+                control: control,
+                serving: serving
             ) { router in
                 router.get("core/snapshot") { _, _ -> Response in
                     guard let snapshot = runtime.published.value else { return Response(status: .serviceUnavailable) }
@@ -110,13 +113,15 @@ extension LatticeNodeCommand {
                 peers: peers,
                 limits: publicReadLimits,
                 endpoints: { await runtime.chainEndpoints($0) },
+                providers: { await runtime.volumeProviders($0) },
                 submit: submit,
                 fetches: fetchLimit == 0 ? nil : PublicVolumeFetches(limit: fetchLimit) {
                     try await runtime.fetchVolume(
                         $0, maximumArchiveBytes: maximumCompleteVolumeArchiveBytes,
                         maximumEntries: maximumCompleteVolumeArchiveEntries
                     )
-                }
+                },
+                serving: serving
             )
         }
         logLine("lattice-node (node runtime)")

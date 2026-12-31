@@ -222,6 +222,7 @@ API and the remote operator listener.
 | `GET` | [`/api/chain/children`](api-reads-and-transactions.md#get-apichainchildren) | yes | The child chains a chain's blocks have committed |
 | `GET` | [`/api/chain/endpoints`](api-reads-and-transactions.md#get-apichainendpoints) | yes | The read URLs declared for a child chain |
 | `GET` | [`/volumes/:cid`](api-reads-and-transactions.md#get-volumescid) | yes | One complete Volume |
+| `GET` | [`/api/providers/:cid`](api-reads-and-transactions.md#get-apiproviderscid) | yes | The nodes that announce holding a Volume |
 | `GET` | [`/volumes`](api-reads-and-transactions.md#get-volumes) | yes | Several complete Volumes in one body |
 
 ### Mining
@@ -255,6 +256,9 @@ API and the remote operator listener.
 | `GET` | [`/fetch/:cid`](api-operator.md#get-fetchcid) | no | Read a Volume from peers without storing it |
 | `GET` | [`/serving-credit/:peer`](api-operator.md#get-serving-creditpeer) | no | A peer's serving standing |
 | `POST` | [`/serving-credit`](api-operator.md#post-serving-credit) | no | Credit a peer's serving standing |
+| `GET` | [`/serving-shares`](api-operator.md#get-serving-shares) | no | The shares of the serving queue |
+| `PUT` | [`/serving-shares/:name`](api-operator.md#put-serving-sharesname) | no | Set a share |
+| `DELETE` | [`/serving-shares/:name`](api-operator.md#delete-serving-sharesname) | no | Remove a share |
 | `GET` | [`/logs`](api-operator.md#get-logs) | no | The node's recent log |
 | `GET` | [`/disk`](api-operator.md#get-disk) | no | Disk use |
 | `POST` | [`/restart`](api-operator.md#post-restart) | no | Restart the node |
