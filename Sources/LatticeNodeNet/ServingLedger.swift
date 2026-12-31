@@ -2,8 +2,10 @@ import Foundation
 import Ivy
 import Tally
 
-/// Each peer's standing, in bytes, kept across restarts in a file beside the
-/// node's store. Standing does not decay, so every positive one is kept.
+/// Each peer's standing, in bytes, and the operator's serving shares, kept
+/// across restarts in a file beside the node's store. Standing does not
+/// decay, so every positive one is kept. A share is written before it is
+/// set, as a credit is.
 ///
 /// Tally holds the live standings: it raises them for verified content a peer
 /// served this node and lowers them by the Volume bytes served to it. This
@@ -20,16 +22,32 @@ public actor ServingLedger {
         package var version: Int
         /// Peer key (raw hex) to bytes of standing.
         package var standings: [String: Int]
+        /// Absent in a file written before shares were kept.
+        package var shares: [String: Share]?
 
         package enum CodingKeys: String, CodingKey {
             case version
             case standings = "balances"
+            case shares
         }
+    }
+
+    /// A share as kept: `servedBytes` is what it had served when written.
+    public struct Share: Codable, Equatable, Sendable {
+        public var weight: Double
+        public var volumes: [String]
+        public var servedBytes: UInt64
     }
 
     private let file: URL
     private let tally: Tally
     private var written: [String: Int]
+    /// The shares as set; `servedBytes` is what each had served before this
+    /// start, to which Ivy's count since is added.
+    public private(set) var shares: [String: Share] = [:]
+    /// What each share has served since this start, as last told.
+    private var servedSince: [String: UInt64] = [:]
+    private var writtenShares: [String: Share] = [:]
 
     /// Restores the standings on file into `tally`. A file that is there but
     /// cannot be read fails the start: starting without it would lose the
@@ -53,6 +71,31 @@ public actor ServingLedger {
             tally.creditStanding(peer: peer, bytes: bytes)
         }
         written = Self.standings(of: tally)
+        shares = saved.shares ?? [:]
+        writtenShares = shares
+    }
+
+    /// Keeps a share, or forgets it when `weight` is not positive, before
+    /// the caller sets it: one that cannot be written is not set.
+    public func setShare(name: String, weight: Double, volumes: [String]) throws {
+        var next = shares
+        if weight > 0 {
+            next[name] = Share(weight: weight, volumes: volumes, servedBytes: shares[name]?.servedBytes ?? 0)
+        } else {
+            next[name] = nil
+        }
+        do {
+            try write(Self.standings(of: tally), shares: next, always: true)
+        } catch {
+            throw ServingLedgerError.notSaved
+        }
+        shares = next
+        if weight <= 0 { servedSince[name] = nil }
+    }
+
+    /// What each share has served in all: before this start, and `since`.
+    public func served(since: [String: UInt64]) -> [String: UInt64] {
+        shares.mapValues(\.servedBytes).merging(since.filter { shares[$0.key] != nil }) { $0 &+ $1 }
     }
 
     /// A peer as Ivy and the node print it: its Ed25519 public key, 64
@@ -81,10 +124,9 @@ public actor ServingLedger {
 
     /// Writes the standings as Tally holds them now, when they changed.
     /// Unwritten, they are written next time.
-    public func save() {
-        let standings = Self.standings(of: tally)
-        guard standings != written else { return }
-        try? write(standings)
+    public func save(sharesServed: [String: UInt64] = [:]) {
+        servedSince = sharesServed.filter { shares[$0.key] != nil }
+        try? write(Self.standings(of: tally), shares: shares)
     }
 
     /// The credit written first, then applied: one that cannot be written
@@ -94,7 +136,7 @@ public actor ServingLedger {
         let (sum, overflow) = standings[peer.publicKey, default: 0].addingReportingOverflow(bytes)
         standings[peer.publicKey] = overflow ? .max : sum
         do {
-            try write(standings)
+            try write(standings, shares: shares, always: true)
         } catch {
             throw ServingLedgerError.notSaved
         }
@@ -105,8 +147,16 @@ public actor ServingLedger {
 
     /// Replaced atomically and synced, with its directory, to stable
     /// storage: a credit must not be lost after a power loss.
-    private func write(_ standings: [String: Int]) throws {
-        let data = try JSONEncoder().encode(File(version: 1, standings: standings))
+    private func write(
+        _ standings: [String: Int], shares: [String: Share], always: Bool = false
+    ) throws {
+        var kept = shares
+        for (name, bytes) in servedSince where kept[name] != nil {
+            kept[name]?.servedBytes &+= bytes
+        }
+        guard always || standings != written || kept != writtenShares else { return }
+        let data = try JSONEncoder().encode(
+            File(version: 1, standings: standings, shares: kept.isEmpty ? nil : kept))
         try data.write(to: file, options: .atomic)
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         for path in [file.path, file.deletingLastPathComponent().path] {
@@ -116,6 +166,7 @@ public actor ServingLedger {
             guard fsync(descriptor) == 0 else { throw ServingLedgerError.notSaved }
         }
         written = standings
+        writtenShares = kept
     }
 
     private static func standings(of tally: Tally) -> [String: Int] {

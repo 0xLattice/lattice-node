@@ -732,10 +732,10 @@ standings. Fields in it that the node does not know are ignored.
 
 ## Serving shares
 
-Content weighted as one account in the node's serving queue, for peers and
-web readers alike. What a share does is in
-[Networking](networking.md#one-serving-queue). Shares are kept in memory, so
-whatever set them sets them again after a restart.
+Content the node serves for someone else, weighted as one account against
+the other shares, for peers and web readers alike. What a share does is in
+[Networking](networking.md#one-serving-queue). Shares are kept across
+restarts, in `serving.json` with the standings.
 
 ### `GET /serving-shares`
 
@@ -748,7 +748,7 @@ whatever set them sets them again after a restart.
 | Field | Type | Meaning |
 |---|---|---|
 | `name` | string | The share's name. |
-| `weight` | number | Its weight, in the unit of `servingRestWeight` and `servingWeightPerGiB`. |
+| `weight` | number | Its weight against the other shares. |
 | `volumes` | number | How many Volumes it covers. |
 | `servedBytes` | number | Volume bytes served on its account since it was first set. |
 
@@ -768,6 +768,9 @@ for its weight.
 |---|---|---|
 | `weight` | number | Above 0. |
 | `volumes` | array of string | Root CIDs of the Volumes it covers. |
+
+**Errors**: `500 notSaved` when the share could not be written; it is then
+not set.
 
 **Response**: every share, as [`GET /serving-shares`](#get-serving-shares).
 

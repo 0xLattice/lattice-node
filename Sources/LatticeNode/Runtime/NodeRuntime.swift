@@ -230,6 +230,9 @@ public final class NodeRuntime: Sendable {
         // Standings restored before the overlay serves anyone.
         let ivy = Ivy(config: overlay)
         let servingLedger = try ServingLedger(directory: configuration.storagePath, tally: await ivy.tally)
+        for (name, share) in await servingLedger.shares {
+            await ivy.setServingShare(name: name, weight: share.weight, roots: share.volumes)
+        }
         let runtime = NodeRuntime(
             core: consume core,
             storage: storage,
@@ -451,7 +454,7 @@ public final class NodeRuntime: Sendable {
         maintenanceTimer = Task {
             while !Task.isCancelled {
                 guard await Timers.sleep(nanoseconds: UInt64(cadence * 1_000_000_000)) else { return }
-                await servingLedger.save()
+                await servingLedger.save(sharesServed: await ivy.servingShares.mapValues(\.servedBytes))
                 inputs.yield(.maintenance)
             }
         }
@@ -512,10 +515,11 @@ public final class NodeRuntime: Sendable {
         await gate.close()
         punch.close()
         await webSocket.stopListening()
+        let sharesServed = await ivy.servingShares.mapValues(\.servedBytes)
         await ivy.stop()
         await ivy.setContentSource(nil)
         // What serving changed, now that no more is served.
-        await servingLedger.save()
+        await servingLedger.save(sharesServed: sharesServed)
         inputs.yield(.stop)
         inputs.finish()
         await loop.value

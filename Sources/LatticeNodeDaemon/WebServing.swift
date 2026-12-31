@@ -13,7 +13,7 @@ struct WebServing: Sendable {
 
     private let take: @Sendable (String) async -> ServingTurn?
     private let finish: @Sendable (ServingTurn, Int) async -> Void
-    let setShare: @Sendable (_ name: String, _ weight: Double, _ volumes: [String]) async -> Void
+    let setShare: @Sendable (_ name: String, _ weight: Double, _ volumes: [String]) async throws -> Void
     let shares: @Sendable () async -> [String: ServingShare]
     private let maximumWaiting: Int
     private let waiting = Waiting()
@@ -68,7 +68,7 @@ struct WebServing: Sendable {
     init(runtime: NodeRuntime, maximumWaiting: Int = WebServing.defaultMaximumWaiting) {
         take = { await runtime.takeServingTurn(rootCID: $0) }
         finish = { await runtime.finishServingTurn($0, bytes: $1) }
-        setShare = { await runtime.setServingShare(name: $0, weight: $1, volumes: $2) }
+        setShare = { try await runtime.setServingShare(name: $0, weight: $1, volumes: $2) }
         shares = { await runtime.servingShares() }
         self.maximumWaiting = maximumWaiting
     }
