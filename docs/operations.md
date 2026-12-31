@@ -295,6 +295,13 @@ Notes for specific upgrades:
   `servingBandwidth`, `servingWeightPerGiB`, `servingRestWeight` and
   `publicReadWaiting`; unset, a node with room serves as before.
   `GET /api/providers/:cid` says who holds a Volume, by web address.
+- **7.2.1.** Same consensus rules and store as 7.2.0. What is in no share
+  (the node's chains, the operator's own pins) is served before any share,
+  so a share never delays a peer that is catching up. Shares divide what
+  that leaves by the ratio of their weights alone, and are kept across
+  restarts in `serving.json`. `servingWeightPerGiB` and `servingRestWeight`
+  now weigh only requests for content in no share. A node that sets shares
+  should run 7.2.1, not 7.2.0.
 - **Per-chain `peers`.** Releases before chains had their own peer lists
   read `peers` only as an array and refuse the keyed form. Before going back
   to one, rewrite `peers` as Nexus's array.
