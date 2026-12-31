@@ -62,6 +62,7 @@ It serves the operator API's routes with the same handlers, but:
 |---|---|
 | `role: admin` | Every route. |
 | `role: read` | Every `GET` and `HEAD` except `/tokens`. |
+| `role: app` | Pins and serving shares, and only its own. See [Applications](#applications). |
 | `routes: [...]` | Only the routes it names, and never `/tokens`. |
 
 `GET /whoami` is open to every token. An unknown path is `403` for every
@@ -81,6 +82,35 @@ parameter in braces: `GET /api/state/account/{addr}`, `GET /fetch/{cid}`.
 A token allowed `PUT /config/fragments/{name}`, `POST /restart`,
 `POST /stop` or `POST /wipe` controls the node as fully as `admin` does,
 short of managing tokens. Give those routes only where `admin` would do.
+
+### Applications
+
+An application that stores and serves content on the node (a backup
+network, a shop) gets a token with `role: app`. The token is the
+application's installation: what it may do is fixed, and what it sets is
+kept apart under the token's name.
+
+| It may use | And reaches |
+|---|---|
+| `GET /pins`, `POST /pins`, `DELETE /pins/{cid}` | Its own pins. A Volume another application or the operator also pinned stays held when it unpins. |
+| `GET /fetch/{cid}` | Any Volume peers serve. |
+| `GET`, `PUT`, `DELETE /serving-shares/{name}` | Its own shares. The operator sees each as `<token name>:<name>`. |
+
+Nothing else: no standing, no configuration, no chains, no other
+application's pins or shares.
+
+Two grants on the token bound it:
+
+| Field | Meaning |
+|---|---|
+| `bytes` | The disk its pins may take together. A pin past it is refused with `507 appFull`. A pin counts in full even when the node already holds the Volume. No limit when not given. |
+| `weight` | What all its shares weigh together against other applications', 1 when not given. The application's own weights divide that among its shares; they cannot raise it. |
+
+Revoking the token removes the application: its pins are let go of and its
+shares removed.
+
+The token bounds a program that holds only the token. A program running as
+the node's own user can read the node's files, and no token bounds it.
 
 ### The token file
 
@@ -925,8 +955,10 @@ Makes a token.
 | Field | Type | Meaning |
 |---|---|---|
 | `name` | string | The token's name: letters, digits, `.`, `_` and `-`. |
-| `role` | string, optional | `admin` or `read`. |
+| `role` | string, optional | `admin`, `read` or `app`. |
 | `routes` | array of strings, optional | The routes it may use, each `METHOD /path`. Give `role` or `routes`, not both. |
+| `weight` | number, optional | With `role: app`: its weight among applications. Above 0. |
+| `bytes` | integer, optional | With `role: app`: the disk its pins may take. |
 
 **Response**
 
@@ -947,7 +979,8 @@ and routes or neither, or a bad name or route.
 
 ### `DELETE /tokens/{name}`
 
-Revokes a token, from the next request.
+Revokes a token, from the next request. With an application's token go its
+pins and shares.
 
 **Request**: the token's name in the path.
 
