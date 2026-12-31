@@ -36,7 +36,7 @@ public struct ChainPeers: Codable, Sendable, Equatable {
 public struct Topology: Codable, Sendable {
     package enum CodingKeys: String, CodingKey, CaseIterable {
         case listen, rpc, webSocket, peers, publicRead, externalAddress
-        case publicReadRate, publicReadExpensiveRate, publicReadMaxRate, publicReadFetches
+        case publicReadRate, publicReadExpensiveRate, publicReadMaxRate, publicReadFetches, publicReadBandwidth
         case publicReadURL, webSocketURL, publicSubmit, publicSubmitRate, minRelayFee
         case servingMaxConcurrent, servingMaxInFlightVolumeBytes, maxAcquisitionBytes, blockBodies, state, stateWindow, stateWindows, finalityWindow, finalityWindows, announceLifetime, connectBatch
         case hostedChains, rpcAllowedOrigins, operatorListen, operatorTokens, operatorAllowedOrigins
@@ -72,6 +72,10 @@ public struct Topology: Codable, Sendable {
     /// readers when the node does not hold them (`--public-read-fetches`).
     /// Absent = the node's default; `0` = only what the node holds.
     public var publicReadFetches: Int?
+    /// Bytes a second of Volumes the public read listener sends, all readers
+    /// together (`--public-read-bandwidth`), shared by weight while it is
+    /// full. Absent or `0` = no limit.
+    public var publicReadBandwidth: Double?
     /// This host's public read URL (the node's `--public-read-url`), declared
     /// for every level it hosts. Absent = none declared.
     public var publicReadURL: String?

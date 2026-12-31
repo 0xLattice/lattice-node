@@ -136,6 +136,9 @@ struct LatticeNodeCommand: AsyncParsableCommand {
     @Option(help: "Volumes the public read port reads from peers at once for readers when this node does not hold them. Each is checked against its CID, served, and not kept; readers asking for the same Volume share one read, and past this many a reader waits, first come first served, for a place (up to 30 s, then 503). At most as many run as fit, at 64 MiB each, in half of --serving-max-in-flight-volume-bytes (and at least one), so the node's own sync keeps the other half. 0: the port serves only the Volumes this node holds.")
     var publicReadFetches = 4
 
+    @Option(help: "Bytes a second the public read port sends of Volumes, all readers together. While more is asked for, it is shared by the weights set with PUT /serving-shares. A little less than the real line, or the network shares it instead. 0: no limit.")
+    var publicReadBandwidth: Double = 0
+
     @Option(help: "This host's public read URL (absolute https:// or http://, e.g. https://reads.example.org), declared for EVERY level it hosts: peers asking for a hosted level's read endpoint get it, and each hosted child chain is announced so a node hosting its parent can list it at /api/chain/endpoints. Unset: nothing is declared or announced.")
     var publicReadUrl: String?
 
@@ -363,6 +366,9 @@ struct LatticeNodeCommand: AsyncParsableCommand {
         }
         guard publicReadFetches >= 0 else {
             throw ValidationError("--public-read-fetches must be nonnegative")
+        }
+        guard publicReadBandwidth.isFinite, publicReadBandwidth >= 0 else {
+            throw ValidationError("--public-read-bandwidth must be finite and nonnegative")
         }
         let sessionBytes = NodeResourcePolicy.default.maximumAcquisitionStorageBytes
         guard maxAcquisitionBytes >= sessionBytes else {

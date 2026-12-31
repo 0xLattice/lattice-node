@@ -730,6 +730,54 @@ crash loses only the changes since the last write, never a credit. The file
 must move with the data directory: a node started without it starts with no
 standings. Fields in it that the node does not know are ignored.
 
+## Serving shares
+
+Who gets how much of the public read line while it is full. What a share does
+is in [Networking](networking.md#sharing-the-public-read-line); without
+`publicReadBandwidth` it has no effect. Shares are kept in memory, so whatever
+set them sets them again after a restart.
+
+### `GET /serving-shares`
+
+**Response**: the shares, by name.
+
+```json
+{"shares": [{"name": "app", "weight": 3, "volumes": 41}]}
+```
+
+| Field | Type | Meaning |
+|---|---|---|
+| `name` | string | The share's name. |
+| `weight` | number | Its weight. Volumes in no share have a weight of 1 together. |
+| `volumes` | number | How many Volumes it covers. |
+
+### `PUT /serving-shares/:name`
+
+Sets a share, replacing the one of that name. The name is 1 to 200 bytes. A
+Volume may be in several shares, and is served from whichever has had least
+for its weight.
+
+**Request**
+
+```json
+{"weight": 3, "volumes": ["<root CID>"]}
+```
+
+| Field | Type | Meaning |
+|---|---|---|
+| `weight` | number | Above 0. |
+| `volumes` | array of string | Root CIDs of the Volumes it covers. |
+
+**Response**: every share, as [`GET /serving-shares`](#get-serving-shares).
+
+**Errors**: `400` `invalidShare` or `invalidCID`.
+
+### `DELETE /serving-shares/:name`
+
+Removes a share. Removing one that is not set does nothing.
+
+**Response**: every share, as [`GET /serving-shares`](#get-serving-shares).
+
 ## Logs and disk
 
 ### `GET /logs`

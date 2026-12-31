@@ -218,6 +218,9 @@ final class LatticeCtlTopologyTests: XCTestCase {
         var negativeFetches = topology()
         negativeFetches.publicReadFetches = -1
         XCTAssertThrowsError(try negativeFetches.validated())
+        var negativeBandwidth = topology()
+        negativeBandwidth.publicReadBandwidth = -1
+        XCTAssertThrowsError(try negativeBandwidth.validated())
         var submitWithoutPublicRead = topology()
         submitWithoutPublicRead.publicRead = nil
         submitWithoutPublicRead.publicSubmit = true

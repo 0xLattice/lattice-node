@@ -256,6 +256,26 @@ fields plus `acceptsSubmit`) before its `.response.v1`. A reader that does
 not know v2 drops the unknown topic and still gets the URL, and a v1 answer
 alone counts as not accepting submits.
 
+### Sharing the public read line
+
+`publicReadBandwidth` is how many bytes a second the read listener sends of
+Volumes (`GET /volumes/:cid` and `GET /volumes`), all readers together. Unset,
+nothing is limited. While more is asked for, the operator's shares decide who
+gets what:
+
+- A share is a name, a weight and the Volumes it covers, set with
+  `PUT /serving-shares/:name`
+  ([HTTP API](api-operator.md#serving-shares)).
+- Shares with readers waiting divide the line by weight, however many readers
+  each has. What one does not use, the others get.
+- Volumes in no share are served together, with a weight of 1. So are answers
+  of `GET /volumes`, which may hold Volumes of several shares.
+- At most 256 readers of one share wait to begin. Past that a reader gets
+  `503` with `Retry-After`.
+
+It does not limit other public reads or content served to peers. Peers are
+ranked by their own [standing](#serving-standing).
+
 ### Public submit
 
 Whether a node accepts transactions from the public is its operator's

@@ -157,6 +157,7 @@ extension Topology {
             ("publicReadExpensiveRate", publicReadExpensiveRate),
             ("publicReadMaxRate", publicReadMaxRate),
             ("publicSubmitRate", publicSubmitRate),
+            ("publicReadBandwidth", publicReadBandwidth),
         ] {
             if let rate, !rate.isFinite || rate < 0 {
                 throw CtlError("\(name) must be finite and nonnegative")
