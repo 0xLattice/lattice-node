@@ -140,8 +140,8 @@ choice costs is in [Storage](storage.md#what-a-node-keeps).
 |---|---|---|
 | `servingMaxConcurrent` | 64 | Volumes served at once, to peers and web readers together. Further requests wait in [one queue](networking.md#one-serving-queue). |
 | `servingBandwidth` | 0 | Bytes per second of Volumes the node serves, to peers and web readers together. Set it a little under the real line. `0` removes the limit. |
-| `servingWeightPerGiB` | 1 | What each GiB of a peer's standing weighs while requests wait, in the unit shares are weighted in. `0` gives standing no weight. |
-| `servingRestWeight` | 1 | What every request with no share and no standing weighs together, in that unit. Above 0. |
+| `servingWeightPerGiB` | 1 | What each GiB of a peer's standing weighs while requests for content in no share wait, against `servingRestWeight`. `0` gives standing no weight. |
+| `servingRestWeight` | 1 | What all such requests from peers without standing, and from readers on the web, weigh together. Above 0. |
 | `servingMaxInFlightVolumeBytes` | 134217728 (128 MiB) | Bytes of Volumes the node reads or sends to peers at once. |
 | `maxAcquisitionBytes` | 268435456 (256 MiB) | Bytes of fetched content the node's fetches hold in memory at once, all chains together. At least what one block's fetch may hold. |
 

@@ -290,31 +290,40 @@ Every Volume the node serves goes through one queue, whether a peer asked for
 it over the overlay or a reader over the read listener. Serving is free while
 there is room: a request is served at once, whoever asks. There is no room
 when all `servingMaxConcurrent` slots are busy, or when the node has sent as
-much as `servingBandwidth` allows. Then requests wait, none is refused, and
-what frees up is shared by weight among the accounts that have requests
-waiting:
+much as `servingBandwidth` allows. Then requests wait, and none is refused.
+
+**The node's own content goes first.** Whatever is in no share (the chains
+the node hosts, what its operator pinned for itself) is served before any
+share. Among those requests, what frees up is shared by weight:
 
 | Account | Who is charged to it | Weight |
 |---|---|---|
-| A share | Any request for a Volume the share covers, whoever asks | What the operator set with `PUT /serving-shares/:name` |
-| A peer | That peer's other requests, while its standing weighs at least what the rest does | `servingWeightPerGiB` for each GiB of its [standing](#serving-standing) |
-| The rest | Everything else: peers with too little standing, readers of Volumes in no share | `servingRestWeight`, for all of them together |
+| A peer | Its requests, while its standing weighs at least what the rest does | `servingWeightPerGiB` for each GiB of its [standing](#serving-standing) |
+| The rest | Everyone else | `servingRestWeight`, for all of them together |
+
+**Shares divide what that leaves.** A share is content the node serves for
+someone else: a publisher's files, an application's release
+(`PUT /serving-shares/:name`). A request for a Volume in a share is charged
+to the share, whoever asks, and waits while any request for the node's own
+content does. Shares divide the remainder among themselves by weight, so only
+the ratio of their weights matters: it has no unit to agree on with the
+node's settings.
 
 - Each waiting account gets bytes in proportion to its weight. What one does
   not use, the others get.
-- Weights are in one unit, which the operator chooses: say, coin a block. A
-  share is then worth what its publisher pays, a GiB of standing what the
-  operator would sell a GiB for, and the rest what the operator gives
-  strangers.
 - A peer's weight is in direct proportion to its standing, so standing split
   over several keys weighs no more. The rest has one weight however many ask,
   so new keys gain nothing. Inside an account, those asking take turns.
-- A request is charged to whichever of its accounts has had least for its
-  weight. So a share or standing never makes a request wait longer than it
-  would have with neither.
+- A Volume in several shares waits in each, and is charged to whichever is
+  served first: it can draw on all of them.
 - What a share serves does not lower the asking peer's standing. Nor does
   what readers on the web are sent, as anyone can pose as one.
 - The node's own reads take a free slot without waiting.
+
+So a node that sells its line sells what its chains do not need: paid
+traffic never delays a peer catching up. An operator who wants a customer's
+files ahead of other customers' gives them a heavier share. One who wants
+its own pinned files behind customers' puts them in a share too.
 
 Without `servingBandwidth` the node cannot tell that the line is full until
 its slots are, and the network shares the line by connections meanwhile. Set
@@ -335,7 +344,7 @@ the node and no queue of its own:
 | What each share was sent | `GET /serving-shares` (`servedBytes`) |
 
 The node knows nothing of coin or of the application. It follows weights, and
-whoever sets them decides what they mean. Several applications may set shares
+whoever sets them decides what they mean. Shares are kept across restarts. Several applications may set shares
 on one node. Each keeps to names of its own.
 
 ## Serving standing

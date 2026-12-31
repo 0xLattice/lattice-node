@@ -77,14 +77,20 @@ extension NodeRuntime {
         await ivy.finishServingTurn(turn, bytes: bytes)
     }
 
-    /// Weights `volumes` as one account when serving is contended; a weight
-    /// that is not positive removes the share.
-    public func setServingShare(name: String, weight: Double, volumes: [String]) async {
+    /// Weights `volumes` as one account among the shares; a weight that is
+    /// not positive removes the share. Kept across restarts: a share that
+    /// cannot be written is not set.
+    public func setServingShare(name: String, weight: Double, volumes: [String]) async throws {
+        try await servingLedger.setShare(name: name, weight: weight, volumes: volumes)
         await ivy.setServingShare(name: name, weight: weight, roots: volumes)
     }
 
+    /// The shares, each with what it has served since it was first set.
     public func servingShares() async -> [String: ServingShare] {
-        await ivy.servingShares
+        var shares = await ivy.servingShares
+        let served = await servingLedger.served(since: shares.mapValues(\.servedBytes))
+        for (name, bytes) in served { shares[name]?.servedBytes = bytes }
+        return shares
     }
 
     public func unpinVolume(_ root: String) async throws {

@@ -72,13 +72,79 @@ final class WebServingTests: XCTestCase {
         }
     }
 
+    /// What no share covers, such as the node's chains, is read before any
+    /// share, however much the share weighs.
+    func testWhatIsInNoShareIsReadFirst() async throws {
+        let (runtime, _) = try await start(testNode(
+            keyByte: 0x79, serving: ContentServingLimits(bytesPerSecond: 3e6)))
+        addTeardownBlock { await runtime.stop() }
+        let paid = try volume(1, 50_000), own = try volume(2, 50_000)
+        for file in [paid, own] { try await runtime.pinVolume(file.cid, entries: [file.cid: file.bytes]) }
+        try await runtime.setServingShare(name: "app", weight: 1_000, volumes: [paid.cid])
+        try await makePublicReadApplication(
+            service: runtime, host: "127.0.0.1", port: 8081, limits: try PublicReadRateLimits.validated(listenerRate: 0)
+        ).test(.router) { client in
+            _ = try await client.execute(uri: "/volumes/\(own.cid)", method: .get)
+            let end = ContinuousClock.now + .milliseconds(1_500)
+            let read = await withTaskGroup(of: (String, Int).self) { group in
+                for file in [paid, own] {
+                    for _ in 0..<20 {
+                        group.addTask {
+                            var count = 0
+                            while ContinuousClock.now < end {
+                                guard let answer = try? await client.execute(uri: "/volumes/\(file.cid)", method: .get),
+                                      answer.status == .ok else { break }
+                                if ContinuousClock.now < end { count += 1 }
+                            }
+                            return (file.cid, count)
+                        }
+                    }
+                }
+                var read: [String: Int] = [:]
+                for await (cid, count) in group { read[cid, default: 0] += count }
+                return read
+            }
+            let theirs = Double(read[paid.cid] ?? 0), ours = Double(read[own.cid] ?? 0)
+            XCTAssertGreaterThan(ours, 40)
+            XCTAssertLessThan(theirs / (theirs + ours), 0.1)
+        }
+    }
+
+    /// A share the operator set is still set, with its count, after a restart.
+    func testSharesSurviveARestart() async throws {
+        let storage = temporaryDirectory(prefix: "lattice-node")
+        let file = try volume(3, 20_000)
+        do {
+            let (runtime, _) = try await start(testNode(keyByte: 0x7a, reusing: storage))
+            try await runtime.pinVolume(file.cid, entries: [file.cid: file.bytes])
+            try await runtime.setServingShare(name: "app", weight: 2.5, volumes: [file.cid])
+            try await runtime.setServingShare(name: "gone", weight: 1, volumes: [file.cid])
+            try await runtime.setServingShare(name: "gone", weight: 0, volumes: [])
+            try await makePublicReadApplication(
+                service: runtime, host: "127.0.0.1", port: 8081, limits: try PublicReadRateLimits.validated(listenerRate: 0)
+            ).test(.router) { client in
+                let answer = try await client.execute(uri: "/volumes/\(file.cid)", method: .get)
+                XCTAssertEqual(answer.status, .ok)
+            }
+            await runtime.stop()
+        }
+        let (runtime, _) = try await start(testNode(keyByte: 0x7a, reusing: storage))
+        addTeardownBlock { await runtime.stop() }
+        let shares = await runtime.servingShares()
+        XCTAssertEqual(Array(shares.keys), ["app"])
+        XCTAssertEqual(shares["app"]?.weight, 2.5)
+        XCTAssertEqual(shares["app"]?.roots, [file.cid])
+        XCTAssertGreaterThanOrEqual(shares["app"]?.servedBytes ?? 0, 20_000)
+    }
+
     func testWebReadersAreServedByTheWeightOfWhatTheyRead() async throws {
         let (runtime, _) = try await start(testNode(
             keyByte: 0x77, serving: ContentServingLimits(bytesPerSecond: 3e6)))
         addTeardownBlock { await runtime.stop() }
         let paid = try volume(1, 50_000), free = try volume(2, 50_000)
         for file in [paid, free] { try await runtime.pinVolume(file.cid, entries: [file.cid: file.bytes]) }
-        await runtime.setServingShare(name: "app", weight: 3, volumes: [paid.cid])
+        try await runtime.setServingShare(name: "app", weight: 0.003, volumes: [paid.cid])
+        try await runtime.setServingShare(name: "other", weight: 0.001, volumes: [free.cid])
         try await makePublicReadApplication(
             service: runtime, host: "127.0.0.1", port: 8081, limits: try PublicReadRateLimits.validated(listenerRate: 0)
         ).test(.router) { client in

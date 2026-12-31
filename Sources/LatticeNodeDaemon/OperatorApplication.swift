@@ -281,12 +281,12 @@ private func addOperatorWriteRoutes(
             throw HTTPError(.badRequest, message: "invalidShare")
         }
         guard input.volumes.allSatisfy(isPlausibleCID) else { throw HTTPError(.badRequest, message: "invalidCID") }
-        await serving.setShare(name, input.weight, input.volumes)
+        try await setShare(serving, name, input.weight, input.volumes)
         return try json(ServingSharesResponse(await serving.shares()), request: request, context: context)
     }
     router.delete("serving-shares/:name") { request, context in
         if !remote { try requireLoopbackHost(request) }
-        if let name = context.parameters.get("name") { await serving.setShare(name, 0, []) }
+        if let name = context.parameters.get("name") { try await setShare(serving, name, 0, []) }
         return try json(ServingSharesResponse(await serving.shares()), request: request, context: context)
     }
     router.delete("pins/:cid") { request, context in
@@ -472,4 +472,13 @@ func json<Value: Encodable, Context: RequestContext>(
     context: Context
 ) throws -> Response {
     try context.responseEncoder.encode(value, from: request, context: context)
+}
+
+/// A share is kept before it is set; one that cannot be written is refused.
+private func setShare(_ serving: WebServing, _ name: String, _ weight: Double, _ volumes: [String]) async throws {
+    do {
+        try await serving.setShare(name, weight, volumes)
+    } catch {
+        throw HTTPError(.internalServerError, message: "notSaved")
+    }
 }
