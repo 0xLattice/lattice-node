@@ -20,10 +20,11 @@ protocol OperatorWrites: Sendable {
     func submitChildBlock(_ request: SubmitChildBlockRequest) async throws -> SubmitChildBlockResponse
     func buildChildBlock(_ request: BuildChildBlockRequest) async throws -> BuildChildBlockResponse
     func childCommitment(chainPath: [String]) async throws -> ChildCommitmentResponse
-    func pinVolume(_ root: String, entries: [String: Data]?) async throws
+    func pinVolume(_ root: String, entries: [String: Data]?, app: AppGrant?) async throws
     func fetchVolume(_ root: String) async throws -> SerializedVolume?
-    func unpinVolume(_ root: String) async throws
-    func pinnedVolumes() async -> [String]
+    func unpinVolume(_ root: String, app: String?) async throws
+    func pinnedVolumes(app: String?) async -> [String]
+    func forgetApp(_ app: String) async throws
     var hostedChildren: [[String]] { get }
     var servingLedger: ServingLedger { get }
 }
@@ -117,7 +118,7 @@ func makeApplication(
             guard let entry = tokens.entry(for: request.headers[.authorization]) else {
                 throw HTTPError(.unauthorized, message: "the operator listener requires a bearer token")
             }
-            me = .init(name: entry.name, role: entry.role, routes: entry.routes)
+            me = .init(name: entry.name, role: entry.role, routes: entry.routes, weight: entry.weight, bytes: entry.bytes)
         }
         return try json(me, request: request, context: context)
     }
@@ -130,7 +131,14 @@ func makeApplication(
             body: ResponseBody(byteBuffer: ByteBuffer(string: body))
         )
     }
-    addOperatorWriteRoutes(to: router, writes: writes, remote: auth.isRemote, serving: serving)
+    // The application a request's token names: what it pins and shares is
+    // its own, within what the operator granted it.
+    let app: @Sendable (Request) -> AppGrant? = { request in
+        guard case .remote(let tokens, _) = auth,
+              let entry = tokens.entry(for: request.headers[.authorization]), entry.role == "app" else { return nil }
+        return AppGrant(name: entry.name, weight: entry.weight ?? 1, bytes: entry.bytes)
+    }
+    addOperatorWriteRoutes(to: router, writes: writes, remote: auth.isRemote, serving: serving, app: app)
     addOperatorControlRoutes(to: router, control: control, writes: writes, remote: auth.isRemote)
     configure(router)
     return Application(
@@ -170,7 +178,8 @@ private func addOperatorWriteRoutes(
     to router: Router<BasicRequestContext>,
     writes service: any OperatorWrites,
     remote: Bool,
-    serving: WebServing
+    serving: WebServing,
+    app: @escaping @Sendable (Request) -> AppGrant?
 ) {
     router.post("transactions") { request, context in
         let input: SubmitTransactionRequest = try await decode(request, context: context, remote: remote)
@@ -230,7 +239,7 @@ private func addOperatorWriteRoutes(
     // Operator pins: a Volume the node holds, serves and announces until
     // the operator unpins it.
     router.get("pins") { request, context in
-        try json(PinsResponse(pins: await service.pinnedVolumes()), request: request, context: context)
+        try json(PinsResponse(pins: await service.pinnedVolumes(app: app(request)?.name)), request: request, context: context)
     }
     // A Volume read from peers for the operator and not stored, in the shape
     // `POST /pins` takes.
@@ -249,8 +258,8 @@ private func addOperatorWriteRoutes(
         let input: PinRequest = try await decode(request, context: context, remote: remote)
         guard isPlausibleCID(input.cid) else { throw HTTPError(.badRequest, message: "invalidCID") }
         return try await serviceCall(request: request, context: context) {
-            try await service.pinVolume(input.cid, entries: input.entries)
-            return PinsResponse(pins: await service.pinnedVolumes())
+            try await service.pinVolume(input.cid, entries: input.entries, app: app(request))
+            return PinsResponse(pins: await service.pinnedVolumes(app: app(request)?.name))
         }
     }
     // Serving standing the operator credits by hand (its sponsor's work),
@@ -272,7 +281,7 @@ private func addOperatorWriteRoutes(
     }
     // Content weighted as one account in the node's serving queue.
     router.get("serving-shares") { request, context in
-        try json(ServingSharesResponse(await serving.shares()), request: request, context: context)
+        try json(ServingSharesResponse(await serving.shares(app(request)?.name)), request: request, context: context)
     }
     router.put("serving-shares/:name") { request, context in
         let input: ServingShareRequest = try await decode(request, context: context, remote: remote)
@@ -281,13 +290,13 @@ private func addOperatorWriteRoutes(
             throw HTTPError(.badRequest, message: "invalidShare")
         }
         guard input.volumes.allSatisfy(isPlausibleCID) else { throw HTTPError(.badRequest, message: "invalidCID") }
-        try await setShare(serving, name, input.weight, input.volumes)
-        return try json(ServingSharesResponse(await serving.shares()), request: request, context: context)
+        try await setShare(serving, name, input.weight, input.volumes, app(request))
+        return try json(ServingSharesResponse(await serving.shares(app(request)?.name)), request: request, context: context)
     }
     router.delete("serving-shares/:name") { request, context in
         if !remote { try requireLoopbackHost(request) }
-        if let name = context.parameters.get("name") { try await setShare(serving, name, 0, []) }
-        return try json(ServingSharesResponse(await serving.shares()), request: request, context: context)
+        if let name = context.parameters.get("name") { try await setShare(serving, name, 0, [], app(request)) }
+        return try json(ServingSharesResponse(await serving.shares(app(request)?.name)), request: request, context: context)
     }
     router.delete("pins/:cid") { request, context in
         if !remote { try requireLoopbackHost(request) }
@@ -295,8 +304,8 @@ private func addOperatorWriteRoutes(
             throw HTTPError(.badRequest, message: "invalidCID")
         }
         return try await serviceCall(request: request, context: context) {
-            try await service.unpinVolume(cid)
-            return PinsResponse(pins: await service.pinnedVolumes())
+            try await service.unpinVolume(cid, app: app(request)?.name)
+            return PinsResponse(pins: await service.pinnedVolumes(app: app(request)?.name))
         }
     }
 }
@@ -386,6 +395,10 @@ func serviceCall<Value: Encodable, Context: RequestContext>(
         throw HTTPError(.badRequest, message: error.message)
     } catch NodeConfigurationError.invalidChainPath {
         throw HTTPError(.badRequest, message: "invalidChainPath")
+    } catch ServingLedgerError.appFull {
+        throw HTTPError(.init(code: 507), message: "appFull")
+    } catch ServingLedgerError.notSaved {
+        throw HTTPError(.internalServerError, message: "notSaved")
     } catch NodeStorageError.invalidVolume {
         throw HTTPError(.badRequest, message: "invalidVolume")
     } catch BrokerError.conflictingVolume {
@@ -475,9 +488,11 @@ func json<Value: Encodable, Context: RequestContext>(
 }
 
 /// A share is kept before it is set; one that cannot be written is refused.
-private func setShare(_ serving: WebServing, _ name: String, _ weight: Double, _ volumes: [String]) async throws {
+private func setShare(
+    _ serving: WebServing, _ name: String, _ weight: Double, _ volumes: [String], _ app: AppGrant?
+) async throws {
     do {
-        try await serving.setShare(name, weight, volumes)
+        try await serving.setShare(name, weight, volumes, app)
     } catch {
         throw HTTPError(.internalServerError, message: "notSaved")
     }
