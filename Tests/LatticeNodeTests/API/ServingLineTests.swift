@@ -148,10 +148,10 @@ final class ServingLineTests: XCTestCase {
         let sent = await send(on: line, ["x": 8, "y": 8], seconds: 1)
         let x = Double(sent["x"] ?? 0), y = Double(sent["y"] ?? 0)
         XCTAssertEqual(x / (x + y), 0.75, accuracy: 0.06)
-        // With the rest, as one of its readers: not a part of its own that is next to nothing.
-        let little = await send(on: line, ["z": 8, "other": 8], seconds: 1)
+        // With the rest, by how many read it: neither a part of its own, nor next to nothing.
+        let little = await send(on: line, ["z": 8, "other": 24], seconds: 1)
         let z = Double(little["z"] ?? 0), other = Double(little["other"] ?? 0)
-        XCTAssertEqual(z / (z + other), 0.5, accuracy: 0.1)
+        XCTAssertEqual(z / (z + other), 0.25, accuracy: 0.06)
     }
 
     /// Two nodes: one serves the other, and its files go first to the other's
