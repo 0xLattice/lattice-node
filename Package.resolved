@@ -1,13 +1,13 @@
 {
-  "originHash" : "f83512fad1e6e4c09df9c6a8f1ea32630b8b24205e3910cc91da331afe7a4dfc",
+  "originHash" : "238f778642afc95a43ac00292ab391a49dda90cc5a841ba43b12d550d357233d",
   "pins" : [
     {
       "identity" : "arraytrie",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/0xLattice/ArrayTrie.git",
       "state" : {
-        "revision" : "5489e7978ec9fee508978398a208bf9034144316",
-        "version" : "1.0.2"
+        "revision" : "94761f44193bffad7c069312f90d356d177edd54",
+        "version" : "1.0.3"
       }
     },
     {
@@ -24,8 +24,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/0xLattice/cashew.git",
       "state" : {
-        "revision" : "75c82793c36dfe67671567e720dfcbc40372369a",
-        "version" : "5.5.0"
+        "revision" : "aafdfa610eeba2900c6e3dc6325119c692cd5b7e",
+        "version" : "5.5.1"
       }
     },
     {
@@ -69,8 +69,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/0xLattice/Lattice.git",
       "state" : {
-        "revision" : "aecb61eca9c89b91115b07891fc199674f665645",
-        "version" : "61.0.0"
+        "revision" : "ad62db8336aa0ca12a774e1b8eda3f3b5a31ca6e",
+        "version" : "61.0.1"
       }
     },
     {
@@ -366,8 +366,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/0xLattice/TrieDictionary.git",
       "state" : {
-        "revision" : "dafca6b0dd6b5dc6909c5c4245c13488cc819583",
-        "version" : "0.0.10"
+        "revision" : "7c14366fe9c65c34806bceb8283687f62fc3f2e1",
+        "version" : "0.0.11"
       }
     },
     {
@@ -384,8 +384,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/0xLattice/VolumeBroker.git",
       "state" : {
-        "revision" : "234d7b01f37ee71167c282cd25d264be7b3a4a74",
-        "version" : "10.3.7"
+        "revision" : "03f8e7d14ca129dfe0559246ba2233806f65b104",
+        "version" : "10.3.8"
       }
     },
     {

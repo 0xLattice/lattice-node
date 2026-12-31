@@ -281,6 +281,29 @@ final class StatePathsTests: XCTestCase {
         }
     }
 
+    /// A key can be any length, and each key that is the start of another
+    /// puts its entry one level further down: a state is placed whatever its
+    /// depth, on the small stack the store's own thread has.
+    func testAStateWhoseKeysNestThousandsDeepIsPlaced() async throws {
+        let levels = 1500
+        let store = Store()
+        let empty = try TrieHeader(node: Trie(children: [:], count: 0))
+        store.add(empty)
+        let keys = (1...levels).map { String(repeating: "k", count: $0) }
+        let made = try await TrieHeader(rawCID: empty.rawCID).updating(keys: keys, fetcher: store) { key, _ in
+            .insert(String(key.count))
+        }.header
+        XCTAssertEqual(try StatePaths.loadedNodes(of: made).count, levels + 1)
+
+        var table = Table()
+        table.apply(try StatePaths.move(table, to: made, source: store.data))
+        XCTAssertEqual(table.rows.count, levels + 1)
+        XCTAssertEqual(table.rows[Data(keys[levels - 1].utf8)].map { _ in true }, true)
+        // And back to the empty state: every row below the root goes.
+        table.apply(try StatePaths.move(table, to: TrieHeader(rawCID: empty.rawCID), source: store.data))
+        XCTAssertEqual(table.rows, [Data(): empty.rawCID])
+    }
+
     /// The same for a chain's state, whose blocks change some sub-tries.
     func testATableMovesBetweenAChainsStates() async throws {
         for seed in 1...20 {
