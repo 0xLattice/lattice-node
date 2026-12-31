@@ -287,6 +287,14 @@ Notes for specific upgrades:
 - **7.1.2.** Same consensus rules and store as 7.1.1. The node walks and
   frees a state tree of any depth without running out of thread stack.
   Every node should run 7.1.2.
+- **7.2.0.** Same consensus rules and store as 7.1.2. Volumes served to
+  peers and to readers on the web wait in
+  [one queue](networking.md#one-serving-queue), shared by weight while the
+  node is full: shares the operator sets (`/serving-shares`), each peer's
+  standing in direct proportion, and everything else together. New settings
+  `servingBandwidth`, `servingWeightPerGiB`, `servingRestWeight` and
+  `publicReadWaiting`; unset, a node with room serves as before.
+  `GET /api/providers/:cid` says who holds a Volume, by web address.
 - **Per-chain `peers`.** Releases before chains had their own peer lists
   read `peers` only as an array and refuse the keyed form. Before going back
   to one, rewrite `peers` as Nexus's array.
