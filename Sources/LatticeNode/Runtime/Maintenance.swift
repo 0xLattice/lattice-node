@@ -41,7 +41,7 @@ extension NodeRuntime {
             // Read here, on the loop: the pass runs off it and must not
             // hold the store open past a stop. Pins not announced are
             // not read.
-            operatorPins = configuration.announcePins ? await storage.operatorPins() : []
+            operatorPins = configuration.announcePins ? await storage.allPins() : []
         }
 
         /// The current peers a pass counted.

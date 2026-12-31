@@ -344,7 +344,12 @@ the node and no queue of its own:
 | What each share was sent | `GET /serving-shares` (`servedBytes`) |
 
 The node knows nothing of coin or of the application. It follows weights, and
-whoever sets them decides what they mean. Shares are kept across restarts. Several applications may set shares
+whoever sets them decides what they mean. Shares are kept across restarts.
+
+Several applications can use one node. Each gets a token of its own
+([Applications](api-operator.md#applications)): its pins and shares are kept
+apart from the others', the operator says how much disk it may take, and its
+shares together weigh what the operator gave it, whatever weights it sets. Several applications may set shares
 on one node. Each keeps to names of its own.
 
 ## Serving standing

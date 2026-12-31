@@ -25,12 +25,21 @@ struct OperatorTokens: Sendable {
         let sha256: String
         var role: String?
         var routes: [String]?
+        /// For `app`: its weight among applications (1 when not given) and
+        /// the bytes its pins may take (no limit when not given).
+        var weight: Double?
+        var bytes: Int?
 
-        init(name: String, sha256: String, role: String? = nil, routes: [String]? = nil) {
+        init(
+            name: String, sha256: String, role: String? = nil, routes: [String]? = nil,
+            weight: Double? = nil, bytes: Int? = nil
+        ) {
             self.name = name
             self.sha256 = sha256
             self.role = role
             self.routes = routes
+            self.weight = weight
+            self.bytes = bytes
         }
 
         /// Whether this token may use `METHOD path`, the route's registered
@@ -41,6 +50,7 @@ struct OperatorTokens: Sendable {
             switch role {
             case "admin": return true
             case "read": return (method == "GET" || method == "HEAD") && !path.hasPrefix("/tokens")
+            case "app": return OperatorTokens.appRoutes.contains("\(method) \(path)")
             default:
                 guard !path.hasPrefix("/tokens") else { return false }
                 return (routes ?? []).contains {
@@ -51,7 +61,14 @@ struct OperatorTokens: Sendable {
         }
     }
 
-    static let roles = ["admin", "read"]
+    static let roles = ["admin", "read", "app"]
+
+    /// What an application's token may use. The node keeps what it pins and
+    /// shares apart from the operator's and from other applications'.
+    static let appRoutes: Set<String> = [
+        "GET /pins", "POST /pins", "DELETE /pins/{cid}", "GET /fetch/{cid}",
+        "GET /serving-shares", "PUT /serving-shares/{name}", "DELETE /serving-shares/{name}",
+    ]
 
     let entries: [Entry]
     /// Each token's entry, by the lowercase hex of its SHA-256.
@@ -88,6 +105,15 @@ struct OperatorTokens: Sendable {
         }
         if let role = entry.role, !roles.contains(role) {
             throw ValidationError("operator token \(entry.name): role is \(roles.joined(separator: " or ")), not \(role)")
+        }
+        guard entry.role == "app" || (entry.weight == nil && entry.bytes == nil) else {
+            throw ValidationError("operator token \(entry.name): weight and bytes go with role app")
+        }
+        if let weight = entry.weight, !(weight.isFinite && weight > 0) {
+            throw ValidationError("operator token \(entry.name): weight must be above 0")
+        }
+        if let bytes = entry.bytes, bytes < 0 {
+            throw ValidationError("operator token \(entry.name): bytes must not be negative")
         }
         for route in entry.routes ?? [] {
             let parts = route.split(separator: " ")
@@ -150,7 +176,9 @@ final class TokenStore: @unchecked Sendable {
 
     func list() -> TokensResponse {
         lock.withLock {
-            TokensResponse(tokens: tokens.entries.map { .init(name: $0.name, role: $0.role, routes: $0.routes) })
+            TokensResponse(tokens: tokens.entries.map {
+                .init(name: $0.name, role: $0.role, routes: $0.routes, weight: $0.weight, bytes: $0.bytes)
+            })
         }
     }
 
@@ -159,7 +187,8 @@ final class TokenStore: @unchecked Sendable {
         var generator = SystemRandomNumberGenerator()
         let token = (0..<32).map { _ in String(format: "%02x", UInt8.random(in: .min ... .max, using: &generator)) }.joined()
         let entry = OperatorTokens.Entry(
-            name: request.name, sha256: OperatorTokens.hash(token), role: request.role, routes: request.routes
+            name: request.name, sha256: OperatorTokens.hash(token), role: request.role, routes: request.routes,
+            weight: request.weight, bytes: request.bytes
         )
         try OperatorTokens.check(entry)
         // A name a URL path carries as it is (DELETE /tokens/{name}).

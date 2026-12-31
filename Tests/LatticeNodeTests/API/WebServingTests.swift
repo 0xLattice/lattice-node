@@ -5,6 +5,7 @@ import HummingbirdTesting
 import Ivy
 import LatticeNodeConfig
 import Multihash
+import LatticeNodeNet
 import XCTest
 @testable import LatticeNode
 @testable import LatticeNodeDaemon
@@ -107,6 +108,48 @@ final class WebServingTests: XCTestCase {
             let theirs = Double(read[paid.cid] ?? 0), ours = Double(read[own.cid] ?? 0)
             XCTAssertGreaterThan(ours, 40)
             XCTAssertLessThan(theirs / (theirs + ours), 0.1)
+        }
+    }
+
+    /// Applications share the line as the operator weighted them, whatever
+    /// weights each gives its own shares.
+    func testApplicationsShareTheLineAsTheOperatorWeightedThem() async throws {
+        let (runtime, _) = try await start(testNode(
+            keyByte: 0x7b, serving: ContentServingLimits(bytesPerSecond: 3e6)))
+        addTeardownBlock { await runtime.stop() }
+        let paid = try volume(1, 50_000), own = try volume(2, 50_000)
+        try await runtime.pinVolume(paid.cid, entries: [paid.cid: paid.bytes], app: AppGrant(name: "loud"))
+        try await runtime.pinVolume(own.cid, entries: [own.cid: own.bytes], app: AppGrant(name: "quiet"))
+        try await runtime.setServingShare(
+            name: "all", weight: 1_000, volumes: [paid.cid], app: AppGrant(name: "loud", weight: 1))
+        try await runtime.setServingShare(
+            name: "all", weight: 0.001, volumes: [own.cid], app: AppGrant(name: "quiet", weight: 3))
+        try await makePublicReadApplication(
+            service: runtime, host: "127.0.0.1", port: 8081, limits: try PublicReadRateLimits.validated(listenerRate: 0)
+        ).test(.router) { client in
+            _ = try await client.execute(uri: "/volumes/\(own.cid)", method: .get)
+            let end = ContinuousClock.now + .milliseconds(1_500)
+            let read = await withTaskGroup(of: (String, Int).self) { group in
+                for file in [paid, own] {
+                    for _ in 0..<20 {
+                        group.addTask {
+                            var count = 0
+                            while ContinuousClock.now < end {
+                                guard let answer = try? await client.execute(uri: "/volumes/\(file.cid)", method: .get),
+                                      answer.status == .ok else { break }
+                                if ContinuousClock.now < end { count += 1 }
+                            }
+                            return (file.cid, count)
+                        }
+                    }
+                }
+                var read: [String: Int] = [:]
+                for await (cid, count) in group { read[cid, default: 0] += count }
+                return read
+            }
+            let theirs = Double(read[paid.cid] ?? 0), ours = Double(read[own.cid] ?? 0)
+            XCTAssertGreaterThan(theirs + ours, 40)
+            XCTAssertEqual(ours / (theirs + ours), 0.75, accuracy: 0.12)
         }
     }
 

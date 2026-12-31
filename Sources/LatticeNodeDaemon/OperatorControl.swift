@@ -564,7 +564,17 @@ func addOperatorControlRoutes(
         if !remote { try requireLoopbackHost(request) }
         guard let tokens = control.tokens else { throw HTTPError(.conflict, message: noTokenFile) }
         let name = context.parameters.get("name") ?? ""
+        let wasApp = tokens.list().tokens.contains { $0.name == name && $0.role == "app" }
         guard try tokens.revoke(name) else { throw HTTPError(.notFound, message: "no token named \(name)") }
+        // An application's token is its installation: what it pinned and
+        // shared goes with it.
+        if wasApp {
+            do {
+                try await service.forgetApp(name)
+            } catch {
+                throw HTTPError(.internalServerError, message: "the token is revoked, but not all it pinned and shared was let go of: \(error)")
+            }
+        }
         return try json(tokens.list(), request: request, context: context)
     }
 }

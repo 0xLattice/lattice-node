@@ -19,9 +19,25 @@ extension NodeRuntime {
     /// as the operator provides it (`entries`), never read from peers.
     /// Throws when it is neither held nor provided, or when what is
     /// provided does not match its CIDs.
-    public func pinVolume(_ root: String, entries: [String: Data]? = nil) async throws {
+    ///
+    /// For an application (`app`) the pin is its own, and counted against
+    /// the disk the operator granted it: `appFull` when it would pass that.
+    public func pinVolume(_ root: String, entries: [String: Data]? = nil, app: AppGrant? = nil) async throws {
         guard !maintenanceTimer.isCancelled else { throw NodeRuntimeError.stopped }
-        try await storage.pin(root, entries: entries)
+        if let app {
+            guard let (bytes, held) = await storage.volumeBytes(root, entries: entries) else {
+                throw NodeStorageError.missingMaterializedVolume(root)
+            }
+            let new = try await servingLedger.reserve(app, root: root, bytes: bytes, held: held)
+            do {
+                try await storage.pin(root, entries: entries, scope: storage.scopes.appPins(app.name))
+            } catch {
+                if new { try? await servingLedger.release(app: app.name, root: root) }
+                throw error
+            }
+        } else {
+            try await storage.pin(root, entries: entries)
+        }
         guard configuration.announcePins else { return }
         await ivy.announceProvider(rootCID: root, expiresAt: configuration.announcementExpiry(at: NodeRuntime.now()))
     }
@@ -80,27 +96,95 @@ extension NodeRuntime {
     /// Weights `volumes` as one account among the shares; a weight that is
     /// not positive removes the share. Kept across restarts: a share that
     /// cannot be written is not set.
-    public func setServingShare(name: String, weight: Double, volumes: [String]) async throws {
-        try await servingLedger.setShare(name: name, weight: weight, volumes: volumes)
-        await ivy.setServingShare(name: name, weight: weight, roots: volumes)
+    ///
+    /// An application's share is its own, kept as `app:name`. Its shares
+    /// together weigh what the operator granted the application.
+    public func setServingShare(name: String, weight: Double, volumes: [String], app: AppGrant? = nil) async throws {
+        let name = app.map { "\($0.name):\(name)" } ?? name
+        if let app, weight > 0 {
+            // Only what it brought to the node itself: a share must not take
+            // a chain's content, or another's pin, out of where it is served.
+            let record = await servingLedger.apps[app.name]
+            guard !volumes.isEmpty, let record, volumes.allSatisfy(record.mayShare) else {
+                throw ServingLedgerError.notPinned
+            }
+            // No more shares than pins: what it sets is bounded by its disk.
+            let others = await servingLedger.shares.keys.filter { $0.hasPrefix(app.name + ":") && $0 != name }
+            guard others.count < record.pinned.count else { throw ServingLedgerError.appFull }
+        }
+        try await servingLedger.setShare(name: name, weight: weight, volumes: volumes, app: app)
+        await applyServingShares()
+    }
+
+    /// Sets the queue's shares to the saved ones.
+    func applyServingShares() async {
+        await Self.applyServingShares(to: ivy, from: servingLedger)
+    }
+
+    static func applyServingShares(to ivy: Ivy, from servingLedger: ServingLedger) async {
+        var saved: [String: ServingLedger.Share]
+        repeat {
+            saved = await servingLedger.shares
+            let weights = await servingLedger.queueWeights()
+            let live = await ivy.servingShares
+            for name in live.keys where saved[name] == nil {
+                await ivy.setServingShare(name: name, weight: 0, roots: [])
+            }
+            for (name, share) in saved {
+                let weight = weights[name] ?? share.weight
+                guard live[name]?.weight != weight || live[name]?.roots != Set(share.volumes) else { continue }
+                await ivy.setServingShare(name: name, weight: weight, roots: share.volumes)
+            }
+        } while await servingLedger.shares != saved
+    }
+
+    /// Lets go of everything an application set: its shares and its pins.
+    /// What the operator does when it revokes the application's token.
+    public func forgetApp(_ app: String) async throws {
+        for name in await servingLedger.shares.keys where name.hasPrefix(app + ":") {
+            try await servingLedger.setShare(name: name, weight: 0, volumes: [])
+        }
+        await applyServingShares()
+        for root in await storage.pins(scope: storage.scopes.appPins(app)) {
+            try await unpinVolume(root, app: app)
+        }
+        try await servingLedger.forget(app: app)
     }
 
     /// The shares, each with what it has served since it was first set.
-    public func servingShares() async -> [String: ServingShare] {
+    /// With `app`, that application's own, under the names it gave them.
+    public func servingShares(app: String? = nil) async -> [String: ServingShare] {
         var shares = await ivy.servingShares
         let served = await servingLedger.served(since: shares.mapValues(\.servedBytes))
         for (name, bytes) in served { shares[name]?.servedBytes = bytes }
-        return shares
+        // As set, not as an application's grant scaled it.
+        for (name, share) in await servingLedger.shares { shares[name]?.weight = share.weight }
+        guard let app else { return shares }
+        let prefix = app + ":"
+        return Dictionary(uniqueKeysWithValues: shares.filter { $0.key.hasPrefix(prefix) }.map {
+            (String($0.key.dropFirst(prefix.count)), $0.value)
+        })
     }
 
-    public func unpinVolume(_ root: String) async throws {
+    public func unpinVolume(_ root: String, app: String? = nil) async throws {
         guard !maintenanceTimer.isCancelled else { throw NodeRuntimeError.stopped }
-        try await storage.unpin(root)
-        await ivy.stopProviding(rootCID: root)
+        try await storage.unpin(root, scope: app.map { storage.scopes.appPins($0) })
+        if let app {
+            try await servingLedger.release(app: app, root: root)
+            // Its shares name only what it pins.
+            for (name, share) in await servingLedger.shares where name.hasPrefix(app + ":") && share.volumes.contains(root) {
+                let left = share.volumes.filter { $0 != root }
+                try await servingLedger.setShare(name: name, weight: left.isEmpty ? 0 : share.weight, volumes: left)
+            }
+            await applyServingShares()
+        }
+        // Still served while the operator or another application pins it.
+        if await !storage.allPins().contains(root) { await ivy.stopProviding(rootCID: root) }
     }
 
-    public func pinnedVolumes() async -> [String] {
-        await storage.operatorPins()
+    public func pinnedVolumes(app: String? = nil) async -> [String] {
+        guard let app else { return await storage.operatorPins() }
+        return await storage.pins(scope: storage.scopes.appPins(app))
     }
 
     /// Host these child chains, and only these, while running: they and
@@ -463,7 +547,7 @@ extension NodeRuntime {
         guard let found = await providerLookups.addresses(cid) else { return nil }
         var addresses: [String] = []
         if let own = configuration.webSocketURL, configuration.announcePins,
-           await storage.operatorPins().contains(cid) {
+           await storage.allPins().contains(cid) {
             addresses.append(own)
         }
         for address in found where !addresses.contains(address) { addresses.append(address) }

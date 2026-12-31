@@ -278,11 +278,17 @@ public struct CreateTokenRequest: Codable, Sendable {
     public let name: String
     public let role: String?
     public let routes: [String]?
+    /// For role `app`: its weight among applications, and the bytes its
+    /// pins may take.
+    public let weight: Double?
+    public let bytes: Int?
 
-    public init(name: String, role: String? = nil, routes: [String]? = nil) {
+    public init(name: String, role: String? = nil, routes: [String]? = nil, weight: Double? = nil, bytes: Int? = nil) {
         self.name = name
         self.role = role
         self.routes = routes
+        self.weight = weight
+        self.bytes = bytes
     }
 }
 
@@ -303,11 +309,15 @@ public struct TokensResponse: Codable, Sendable {
         public let name: String
         public let role: String?
         public let routes: [String]?
+        public let weight: Double?
+        public let bytes: Int?
 
-        public init(name: String, role: String?, routes: [String]?) {
+        public init(name: String, role: String?, routes: [String]?, weight: Double? = nil, bytes: Int? = nil) {
             self.name = name
             self.role = role
             self.routes = routes
+            self.weight = weight
+            self.bytes = bytes
         }
     }
 

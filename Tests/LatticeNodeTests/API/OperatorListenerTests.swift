@@ -1,8 +1,10 @@
+import CID
 import Crypto
 import Foundation
 import Hummingbird
 import HummingbirdTesting
 import Lattice
+import Multihash
 import XCTest
 @testable import LatticeNode
 @testable import LatticeNodeDaemon
@@ -17,6 +19,8 @@ final class OperatorListenerTests: XCTestCase {
     private static let reader = "read-token"
     private static let miner = "miner-token"
     private static let fragment = "fragment-token"
+    private static let keepsies = "keepsies-token"
+    private static let shop = "shop-token"
 
     private struct Node {
         let app: Application<RouterResponder<BasicRequestContext>>
@@ -43,6 +47,8 @@ final class OperatorListenerTests: XCTestCase {
             ]),
             .init(name: "ops", sha256: OperatorTokens.hash(Self.admin), role: "admin"),
             .init(name: "viewer", sha256: OperatorTokens.hash(Self.reader), role: "read"),
+            .init(name: "keepsies", sha256: OperatorTokens.hash(Self.keepsies), role: "app", bytes: 100_000),
+            .init(name: "shop", sha256: OperatorTokens.hash(Self.shop), role: "app"),
             .init(name: "miner", sha256: OperatorTokens.hash(Self.miner), routes: [
                 "GET /status", "POST /mining/templates", "POST /mining/work",
             ]),
@@ -147,6 +153,137 @@ final class OperatorListenerTests: XCTestCase {
     }
 
     /// `read` reaches every GET and nothing else; `admin` reaches all.
+    private static func sending(_ token: String) -> HTTPFields {
+        [.authorization: "Bearer \(token)", .contentType: "application/json"]
+    }
+
+    private func file(_ byte: UInt8, _ count: Int) throws -> (cid: String, pin: ByteBuffer) {
+        let bytes = Data(repeating: byte, count: count)
+        let cid = try CID(version: .v1, codec: .dag_cbor, multihash: Multihash(raw: bytes, hashedWith: .sha2_256))
+            .toBaseEncodedString
+        return (cid, ByteBuffer(bytes: try JSONEncoder().encode(PinRequest(cid: cid, entries: [cid: bytes]))))
+    }
+
+    private static func share(_ volumes: [String]) throws -> ByteBuffer {
+        ByteBuffer(bytes: try JSONEncoder().encode(ServingShareRequest(weight: 1, volumes: volumes)))
+    }
+
+    /// An application's token pins and shares, and nothing else; what it
+    /// set, another application neither sees nor changes.
+    func testAnApplicationSeesAndChangesOnlyItsOwn() async throws {
+        let app = try await node().app
+        let file = try file(7, 1_000)
+        try await app.test(.router) { client in
+            for (uri, method) in [
+                ("/status", HTTPRequest.Method.get), ("/serving-credit", .post), ("/tokens", .get), ("/config", .get),
+                ("/stop", .post), ("/hosted-chains", .get),
+            ] {
+                try await client.execute(uri: uri, method: method, headers: Self.sending(Self.keepsies)) {
+                    XCTAssertEqual($0.status, .forbidden, uri)
+                }
+            }
+            try await client.execute(uri: "/pins", method: .post, headers: Self.sending(Self.keepsies), body: file.pin) {
+                XCTAssertEqual(try JSONDecoder().decode(PinsResponse.self, from: $0.body).pins, [file.cid])
+            }
+            try await client.execute(
+                uri: "/serving-shares/release", method: .put, headers: Self.sending(Self.keepsies), body: try Self.share([file.cid])
+            ) {
+                XCTAssertEqual(try JSONDecoder().decode(ServingSharesResponse.self, from: $0.body).shares.map(\.name), ["release"])
+            }
+            // A share names only what the application brought to the node itself.
+            try await client.execute(uri: "/pins", method: .post, headers: Self.sending(Self.shop), body: file.pin) {
+                XCTAssertEqual($0.status, .ok)
+            }
+            try await client.execute(
+                uri: "/serving-shares/theirs", method: .put, headers: Self.sending(Self.shop), body: try Self.share([file.cid])
+            ) { XCTAssertEqual($0.status, .conflict, String(buffer: $0.body)) }
+            // The other application sees none of it, and its deletes change nothing.
+            try await client.execute(uri: "/serving-shares", method: .get, headers: Self.sending(Self.shop)) {
+                XCTAssertEqual(try JSONDecoder().decode(ServingSharesResponse.self, from: $0.body).shares, [])
+            }
+            for uri in ["/pins/\(file.cid)", "/serving-shares/release"] {
+                try await client.execute(uri: uri, method: .delete, headers: Self.sending(Self.shop)) {
+                    XCTAssertEqual($0.status, .ok, uri)
+                }
+            }
+            try await client.execute(uri: "/serving-shares", method: .get, headers: Self.sending(Self.shop)) {
+                XCTAssertEqual(try JSONDecoder().decode(ServingSharesResponse.self, from: $0.body).shares, [])
+            }
+            try await client.execute(uri: "/pins", method: .get, headers: Self.sending(Self.keepsies)) {
+                XCTAssertEqual(try JSONDecoder().decode(PinsResponse.self, from: $0.body).pins, [file.cid])
+            }
+            // The operator sees whose each share is.
+            try await client.execute(uri: "/serving-shares", method: .get, headers: Self.sending(Self.admin)) {
+                XCTAssertEqual(
+                    try JSONDecoder().decode(ServingSharesResponse.self, from: $0.body).shares.map(\.name), ["keepsies:release"])
+            }
+        }
+    }
+
+    /// An application's pins take no more disk than the operator granted
+    /// it, whatever it says of their size.
+    func testAnApplicationsPinsStayWithinItsDisk() async throws {
+        let app = try await node().app
+        let first = try file(1, 60_000), second = try file(2, 60_000)
+        try await app.test(.router) { client in
+            try await client.execute(uri: "/pins", method: .post, headers: Self.sending(Self.keepsies), body: first.pin) {
+                XCTAssertEqual($0.status, .ok)
+            }
+            try await client.execute(uri: "/pins", method: .post, headers: Self.sending(Self.keepsies), body: second.pin) {
+                XCTAssertEqual($0.status.code, 507, String(buffer: $0.body))
+            }
+            // The other application holds it; this one's pin of it still counts in full.
+            try await client.execute(uri: "/pins", method: .post, headers: Self.sending(Self.shop), body: second.pin) {
+                XCTAssertEqual($0.status, .ok)
+            }
+            let unsized = ByteBuffer(bytes: try JSONEncoder().encode(PinRequest(cid: second.cid, entries: [:])))
+            try await client.execute(uri: "/pins", method: .post, headers: Self.sending(Self.keepsies), body: unsized) {
+                XCTAssertEqual($0.status.code, 507)
+            }
+            try await client.execute(uri: "/pins/\(first.cid)", method: .delete, headers: Self.sending(Self.keepsies)) {
+                XCTAssertEqual($0.status, .ok)
+            }
+            try await client.execute(uri: "/pins", method: .post, headers: Self.sending(Self.keepsies), body: second.pin) {
+                XCTAssertEqual(try JSONDecoder().decode(PinsResponse.self, from: $0.body).pins, [second.cid])
+            }
+        }
+    }
+
+    /// Revoking an application's token removes the application: what it
+    /// pinned and shared goes with it.
+    func testRevokingAnApplicationsTokenLetsGoOfWhatItSet() async throws {
+        let app = try await node().app
+        let file = try file(3, 1_000)
+        try await app.test(.router) { client in
+            try await client.execute(uri: "/pins", method: .post, headers: Self.sending(Self.keepsies), body: file.pin) {
+                XCTAssertEqual($0.status, .ok)
+            }
+            try await client.execute(
+                uri: "/serving-shares/release", method: .put, headers: Self.sending(Self.keepsies), body: try Self.share([file.cid])
+            ) { XCTAssertEqual($0.status, .ok) }
+            try await client.execute(uri: "/tokens/keepsies", method: .delete, headers: Self.sending(Self.admin)) {
+                XCTAssertEqual($0.status, .ok, String(buffer: $0.body))
+            }
+            try await client.execute(uri: "/pins", method: .get, headers: Self.sending(Self.keepsies)) {
+                XCTAssertEqual($0.status, .unauthorized)
+            }
+            try await client.execute(uri: "/serving-shares", method: .get, headers: Self.sending(Self.admin)) {
+                XCTAssertEqual(try JSONDecoder().decode(ServingSharesResponse.self, from: $0.body).shares, [])
+            }
+            // Installed again under the same name, it starts with nothing.
+            let made = try await client.execute(
+                uri: "/tokens", method: .post, headers: Self.sending(Self.admin),
+                body: ByteBuffer(bytes: try JSONEncoder().encode(CreateTokenRequest(name: "keepsies", role: "app", bytes: 10)))
+            ) { try JSONDecoder().decode(CreateTokenResponse.self, from: $0.body).token }
+            try await client.execute(uri: "/pins", method: .get, headers: Self.sending(made)) {
+                XCTAssertEqual(try JSONDecoder().decode(PinsResponse.self, from: $0.body).pins, [])
+            }
+            try await client.execute(uri: "/pins", method: .post, headers: Self.sending(made), body: file.pin) {
+                XCTAssertEqual($0.status.code, 507)
+            }
+        }
+    }
+
     func testRolesScopeTheirTokens() async throws {
         let app = try await node().app
         try await app.test(.router) { client in
@@ -232,7 +369,7 @@ final class OperatorListenerTests: XCTestCase {
         }
         // What the file says is what a restart reads.
         let reloaded = try TokenStore(file: node.tokens.file)
-        XCTAssertEqual(reloaded.list().tokens.map(\.name), ["seller", "ops", "viewer", "miner", "hostmarket"])
+        XCTAssertEqual(reloaded.list().tokens.map(\.name), ["seller", "ops", "viewer", "keepsies", "shop", "miner", "hostmarket"])
     }
 
     /// The loopback cookie manages tokens too.

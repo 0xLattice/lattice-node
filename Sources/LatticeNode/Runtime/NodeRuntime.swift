@@ -230,9 +230,7 @@ public final class NodeRuntime: Sendable {
         // Standings restored before the overlay serves anyone.
         let ivy = Ivy(config: overlay)
         let servingLedger = try ServingLedger(directory: configuration.storagePath, tally: await ivy.tally)
-        for (name, share) in await servingLedger.shares {
-            await ivy.setServingShare(name: name, weight: share.weight, roots: share.volumes)
-        }
+        await applyServingShares(to: ivy, from: servingLedger)
         let runtime = NodeRuntime(
             core: consume core,
             storage: storage,

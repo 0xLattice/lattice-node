@@ -40,6 +40,11 @@ package struct RetentionScopes: Sendable {
     /// The Volumes the operator named on the private port.
     package var operatorPins: String { chain + ":operator" }
 
+    /// The Volumes an application pinned with its own token.
+    package func appPins(_ app: String) -> String { appPinsPrefix + app }
+
+    package var appPinsPrefix: String { chain + ":app:" }
+
     /// The block a reads scope names. A CID holds no colon, so the last one
     /// ends the chain's path.
     package func block(named scope: String, after prefix: String) -> (path: ChainPath, cid: String)? {
@@ -131,7 +136,8 @@ extension NodeStorage {
     /// not look inside it or follow what it names.
     /// One a chain's block store holds is copied into the node's, which
     /// keeps every pin.
-    package nonisolated func pin(_ root: String, entries: [String: Data]?) async throws {
+    package nonisolated func pin(_ root: String, entries: [String: Data]?, scope: String? = nil) async throws {
+        let scope = scope ?? scopes.operatorPins
         let broker = stores.root
         if await !broker.hasVolume(root: root) {
             guard let volume = await stores.anyChain.fetchVolumeLocal(root: root)
@@ -140,16 +146,40 @@ extension NodeStorage {
             }
             guard let validated = try? ValidatedVolume(validating: volume) else { throw NodeStorageError.invalidVolume(root) }
             // Stored and pinned at once: no release comes between.
-            try await broker.storeVolumesLocal([validated], retaining: [scopes.operatorPins: [root]])
+            try await broker.storeVolumesLocal([validated], retaining: [scope: [root]])
             return
         }
-        try await broker.mergeRetainedRoots(scope: scopes.operatorPins, roots: [root])
+        try await broker.mergeRetainedRoots(scope: scope, roots: [root])
     }
 
-    /// Unpinning what the operator did not pin changes nothing.
-    package nonisolated func unpin(_ root: String) async throws {
-        guard await operatorPins().contains(root) else { return }
-        try await stores.root.releaseRetainedRoots(scope: scopes.operatorPins, roots: [root])
+    /// Unpinning what the operator, or the application `scope` names, did
+    /// not pin changes nothing.
+    package nonisolated func unpin(_ root: String, scope: String? = nil) async throws {
+        let scope = scope ?? scopes.operatorPins
+        guard await pins(scope: scope).contains(root) else { return }
+        try await stores.root.releaseRetainedRoots(scope: scope, roots: [root])
+    }
+
+    package nonisolated func pins(scope: String) async -> [String] {
+        (try? await stores.root.retainedRoots(scope: scope)) ?? []
+    }
+
+    /// Every pin: the operator's and each application's.
+    package nonisolated func allPins() async -> [String] {
+        var roots = Set(await operatorPins())
+        for scope in (try? await stores.root.retainedScopes(prefix: scopes.appPinsPrefix)) ?? [] {
+            roots.formUnion(await pins(scope: scope))
+        }
+        return Array(roots)
+    }
+
+    /// The bytes of the Volume `root` names as the node holds it, or else
+    /// as `entries` provide it: what a pin of it is counted as.
+    /// `held`: the node had it already, for a chain or another pin.
+    package nonisolated func volumeBytes(_ root: String, entries: [String: Data]?) async -> (bytes: Int, held: Bool)? {
+        let held = await stores.anyChain.fetchVolumeLocal(root: root)
+        guard let entries = held?.entries ?? entries else { return nil }
+        return (entries.values.reduce(0) { $0 + $1.count }, held != nil)
     }
 
     // MARK: - Chains the configuration does not host
